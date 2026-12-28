@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -18,7 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,7 +29,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -84,8 +87,21 @@ fun MainScreen() {
     val context = LocalContext.current
     var statusText by remember { mutableStateOf("Ready to ingest video.") }
     var isProcessing by remember { mutableStateOf(false) }
+    var proxyFilePath by remember { mutableStateOf<String?>(null) }
+    var isPlayingPreview by remember { mutableStateOf(false) }
 
-    // 1. Notification Permission Launcher for Android 13/14
+    // ExoPlayer for instant proxy playback test
+    val exoPlayer = remember {
+        ExoPlayer.Builder(context).build()
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
+
+    // 1. Notification Permission Launcher
     var hasNotificationPermission by remember {
         mutableStateOf(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -105,7 +121,6 @@ fun MainScreen() {
         hasNotificationPermission = isGranted
     }
 
-    // Auto-ask for notification permission on screen launch
     LaunchedEffect(Unit) {
         if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -124,13 +139,23 @@ fun MainScreen() {
                 when (intent?.action) {
                     "MENKU_PROXY_COMPLETE" -> {
                         val path = intent.getStringExtra("OUTPUT_PATH") ?: ""
+                        proxyFilePath = path
                         val file = File(path)
-                        val sizeMb = file.length() / (1024 * 1024)
-                        statusText = "Proxy Created! ✅\nFile: ${file.name}\nSize: ${sizeMb}MB (360p)"
+                        val bytes = file.length()
+                        val sizeFormatted = if (bytes >= 1024 * 1024) {
+                            String.format(Locale.US, "%.2f MB", bytes.toDouble() / (1024 * 1024))
+                        } else {
+                            String.format(Locale.US, "%.1f KB", bytes.toDouble() / 1024)
+                        }
+                        statusText = "Proxy Created! ✅\nFile: ${file.name}\nSize: $sizeFormatted (360p)"
+
+                        // Load into ExoPlayer
+                        exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                        exoPlayer.prepare()
                     }
                     "MENKU_PROXY_ERROR" -> {
                         val err = intent.getStringExtra("ERROR_MSG") ?: "Unknown error"
-                        statusText = "Error: $err ❌\nCheck logs folder for details."
+                        statusText = "Error: $err ❌"
                     }
                 }
             }
@@ -145,16 +170,16 @@ fun MainScreen() {
         }
     }
 
-    // 3. Video Picker with Security Read Clearance
+    // 3. Video Picker
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
             isProcessing = true
+            isPlayingPreview = false
             statusText = "Transcoding to 360p proxy in background..."
 
             val intent = Intent(context, ProxyService::class.java).apply {
-                // Attach URI as official Intent Data with READ permission grant
                 data = uri
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 putExtra("INPUT_URI", uri.toString())
@@ -172,7 +197,7 @@ fun MainScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -183,7 +208,7 @@ fun MainScreen() {
             fontWeight = FontWeight.Bold
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         Text(
             text = "Phase 2: Ingest & Proxy Engine",
@@ -191,23 +216,7 @@ fun MainScreen() {
             fontSize = 14.sp
         )
 
-        Spacer(modifier = Modifier.height(30.dp))
-
-        // Card for notification permission warning if not granted
-        if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Button(
-                onClick = {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFB74D)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Notifications, contentDescription = null, tint = Color.Black)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Enable Background Notifications", color = Color.Black, fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-        }
+        Spacer(modifier = Modifier.height(24.dp))
 
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
@@ -215,7 +224,7 @@ fun MainScreen() {
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -224,14 +233,14 @@ fun MainScreen() {
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = statusText,
                     color = Color.LightGray,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 if (isProcessing) {
                     CircularProgressIndicator(color = Color(0xFF03DAC5))
@@ -246,8 +255,39 @@ fun MainScreen() {
                     ) {
                         Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.Black)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Pick Video to Test Proxy", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("Pick Video to Test", color = Color.Black, fontWeight = FontWeight.Bold)
                     }
+
+                    if (proxyFilePath != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                isPlayingPreview = !isPlayingPreview
+                                if (isPlayingPreview) exoPlayer.play() else exoPlayer.pause()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBB86FC))
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.Black)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (isPlayingPreview) "Pause Preview" else "Play 360p Proxy", color = Color.Black, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                // If proxy ready and user taps play, show player view
+                if (isPlayingPreview && proxyFilePath != null) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp)
+                    )
                 }
             }
         }
