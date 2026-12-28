@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.C
@@ -17,8 +16,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.*
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 
 class ProxyService : Service() {
 
@@ -48,7 +45,8 @@ class ProxyService : Service() {
     }
 
     private fun startTranscoding(inputUri: Uri, outputName: String) {
-        val proxyDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/.proxies")
+        // Use the app's unrestricted private files directory to avoid Android 14 native path lockouts
+        val proxyDir = File(getExternalFilesDir(null), "proxies")
         if (!proxyDir.exists()) proxyDir.mkdirs()
         val outputFile = File(proxyDir, outputName)
 
@@ -57,16 +55,16 @@ class ProxyService : Service() {
         }
 
         val transformer = Transformer.Builder(applicationContext)
-            // 1. Remove the 10-second watchdog so budget chips don't time out
             .setMaxDelayBetweenMuxerSamplesMs(C.TIME_UNSET)
-            // 2. Set H.264 for proxy video
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     updateNotification("Proxy Ready: ${outputFile.name}")
-                    sendBroadcast(Intent("MENKU_PROXY_COMPLETE").apply {
+                    val intent = Intent("MENKU_PROXY_COMPLETE").apply {
+                        setPackage(packageName)
                         putExtra("OUTPUT_PATH", outputFile.absolutePath)
-                    })
+                    }
+                    sendBroadcast(intent)
                     stopForeground(STOP_FOREGROUND_DETACH)
                     stopSelf()
                 }
@@ -76,30 +74,20 @@ class ProxyService : Service() {
                     exportResult: ExportResult,
                     exportException: ExportException
                 ) {
-                    val sw = StringWriter()
-                    exportException.printStackTrace(PrintWriter(sw))
-                    val rootCause = exportException.cause?.message ?: "No cause provided"
-
-                    // Also write to disk as emergency backup
-                    try {
-                        val logDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
-                        if (!logDir.exists()) logDir.mkdirs()
-                        File(logDir, "error_${System.currentTimeMillis()}.txt").writeText(sw.toString())
-                    } catch (_: Exception) {}
-
+                    val rootCause = exportException.cause?.message ?: exportException.message ?: "Unknown error"
                     updateNotification("Transcode Failed: $rootCause")
 
-                    // Broadcast the FULL error directly to the phone screen
-                    sendBroadcast(Intent("MENKU_PROXY_ERROR").apply {
-                        putExtra("ERROR_MSG", "${exportException.message}\nCause: $rootCause")
-                    })
+                    val intent = Intent("MENKU_PROXY_ERROR").apply {
+                        setPackage(packageName)
+                        putExtra("ERROR_MSG", rootCause)
+                    }
+                    sendBroadcast(intent)
                     stopForeground(STOP_FOREGROUND_DETACH)
                     stopSelf()
                 }
             })
             .build()
 
-        // Downscale to 360p
         val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
             .setEffects(
                 Effects(
