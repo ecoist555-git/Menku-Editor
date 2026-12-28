@@ -1,9 +1,11 @@
 package com.personal.menkueditor
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,10 +15,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -69,7 +71,7 @@ class MainActivity : ComponentActivity() {
                 throwable.printStackTrace(pw)
 
                 logFile.writeText("CRASH ON THREAD: ${thread.name}\n\n$sw")
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             } finally {
                 defaultHandler?.uncaughtException(thread, throwable)
             }
@@ -80,11 +82,37 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainScreen() {
     val context = LocalContext.current
-    var hasPermission by remember { mutableStateOf(checkStoragePermission()) }
     var statusText by remember { mutableStateOf("Ready to ingest video.") }
     var isProcessing by remember { mutableStateOf(false) }
 
-    // BroadcastReceiver to get notified when ProxyService finishes
+    // 1. Notification Permission Launcher for Android 13/14
+    var hasNotificationPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        hasNotificationPermission = isGranted
+    }
+
+    // Auto-ask for notification permission on screen launch
+    LaunchedEffect(Unit) {
+        if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // 2. BroadcastReceiver for Proxy Service events
     DisposableEffect(context) {
         val filter = IntentFilter().apply {
             addAction("MENKU_PROXY_COMPLETE")
@@ -98,11 +126,11 @@ fun MainScreen() {
                         val path = intent.getStringExtra("OUTPUT_PATH") ?: ""
                         val file = File(path)
                         val sizeMb = file.length() / (1024 * 1024)
-                        statusText = "Proxy Created! ✅\nSaved: ${file.name}\nSize: ${sizeMb}MB (360p)"
+                        statusText = "Proxy Created! ✅\nFile: ${file.name}\nSize: ${sizeMb}MB (360p)"
                     }
                     "MENKU_PROXY_ERROR" -> {
                         val err = intent.getStringExtra("ERROR_MSG") ?: "Unknown error"
-                        statusText = "Error: $err ❌"
+                        statusText = "Error: $err ❌\nCheck logs folder for details."
                     }
                 }
             }
@@ -117,7 +145,7 @@ fun MainScreen() {
         }
     }
 
-    // Video Picker Launcher
+    // 3. Video Picker with Security Read Clearance
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -126,9 +154,13 @@ fun MainScreen() {
             statusText = "Transcoding to 360p proxy in background..."
 
             val intent = Intent(context, ProxyService::class.java).apply {
+                // Attach URI as official Intent Data with READ permission grant
+                data = uri
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 putExtra("INPUT_URI", uri.toString())
                 putExtra("OUTPUT_NAME", "proxy_${System.currentTimeMillis()}.mp4")
             }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -160,6 +192,22 @@ fun MainScreen() {
         )
 
         Spacer(modifier = Modifier.height(30.dp))
+
+        // Card for notification permission warning if not granted
+        if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Button(
+                onClick = {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFB74D)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Notifications, contentDescription = null, tint = Color.Black)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Enable Background Notifications", color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
 
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
@@ -203,13 +251,5 @@ fun MainScreen() {
                 }
             }
         }
-    }
-}
-
-fun checkStoragePermission(): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-    } else {
-        true
     }
 }
