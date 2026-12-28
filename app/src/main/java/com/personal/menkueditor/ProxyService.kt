@@ -16,6 +16,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.*
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 
 class ProxyService : Service() {
 
@@ -34,7 +36,7 @@ class ProxyService : Service() {
         val outputName = intent?.getStringExtra("OUTPUT_NAME") ?: "proxy_${System.currentTimeMillis()}.mp4"
 
         if (inputUriStr != null) {
-            val notification = buildNotification("Starting 360p Proxy Transcode...")
+            val notification = buildNotification("Processing 360p Proxy...")
             startForeground(NOTIFICATION_ID, notification)
             startTranscoding(Uri.parse(inputUriStr), outputName)
         } else {
@@ -49,7 +51,14 @@ class ProxyService : Service() {
         if (!proxyDir.exists()) proxyDir.mkdirs()
         val outputFile = File(proxyDir, outputName)
 
+        // Delete any leftover file to prevent Muxer collision
+        if (outputFile.exists()) {
+            outputFile.delete()
+        }
+
+        // Use InAppMuxer to bypass MediaTek/Xiaomi system muxer bugs
         val transformer = Transformer.Builder(applicationContext)
+            .setMuxerFactory(InAppMuxer.Factory.Builder().build())
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
@@ -67,6 +76,16 @@ class ProxyService : Service() {
                     exportResult: ExportResult,
                     exportException: ExportException
                 ) {
+                    // Log the full stack trace to disk so we can diagnose any future issue
+                    try {
+                        val logDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
+                        if (!logDir.exists()) logDir.mkdirs()
+                        val errFile = File(logDir, "transcode_error_${System.currentTimeMillis()}.txt")
+                        val sw = StringWriter()
+                        exportException.printStackTrace(PrintWriter(sw))
+                        errFile.writeText("TRANSCODE ERROR:\nCode: ${exportException.errorCode}\nMessage: ${exportException.message}\n\n$sw")
+                    } catch (_: Exception) {}
+
                     updateNotification("Transcode Failed: ${exportException.message}")
                     sendBroadcast(Intent("MENKU_PROXY_ERROR").apply {
                         putExtra("ERROR_MSG", exportException.message)
@@ -77,7 +96,6 @@ class ProxyService : Service() {
             })
             .build()
 
-        // Downscale video to 360p height while maintaining aspect ratio
         val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
             .setEffects(
                 Effects(
