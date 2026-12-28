@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
@@ -32,13 +33,13 @@ class ProxyService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val inputUriStr = intent?.getStringExtra("INPUT_URI")
+        val inputUri = intent?.data ?: intent?.getStringExtra("INPUT_URI")?.let { Uri.parse(it) }
         val outputName = intent?.getStringExtra("OUTPUT_NAME") ?: "proxy_${System.currentTimeMillis()}.mp4"
 
-        if (inputUriStr != null) {
+        if (inputUri != null) {
             val notification = buildNotification("Processing 360p Proxy...")
             startForeground(NOTIFICATION_ID, notification)
-            startTranscoding(Uri.parse(inputUriStr), outputName)
+            startTranscoding(inputUri, outputName)
         } else {
             stopSelf()
         }
@@ -51,16 +52,15 @@ class ProxyService : Service() {
         if (!proxyDir.exists()) proxyDir.mkdirs()
         val outputFile = File(proxyDir, outputName)
 
-        // Delete any leftover file to prevent Muxer collision
         if (outputFile.exists()) {
             outputFile.delete()
         }
 
-        // Use InAppMuxer to bypass MediaTek/Xiaomi system muxer bugs
         val transformer = Transformer.Builder(applicationContext)
-            .setMuxerFactory(InAppMuxer.Factory.Builder().build())
+            // 1. Remove the 10-second watchdog so budget chips don't time out
+            .setMaxDelayBetweenMuxerSamplesMs(C.TIME_UNSET)
+            // 2. Set H.264 for proxy video
             .setVideoMimeType(MimeTypes.VIDEO_H264)
-            .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     updateNotification("Proxy Ready: ${outputFile.name}")
@@ -76,19 +76,22 @@ class ProxyService : Service() {
                     exportResult: ExportResult,
                     exportException: ExportException
                 ) {
-                    // Log the full stack trace to disk so we can diagnose any future issue
+                    val sw = StringWriter()
+                    exportException.printStackTrace(PrintWriter(sw))
+                    val rootCause = exportException.cause?.message ?: "No cause provided"
+
+                    // Also write to disk as emergency backup
                     try {
                         val logDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
                         if (!logDir.exists()) logDir.mkdirs()
-                        val errFile = File(logDir, "transcode_error_${System.currentTimeMillis()}.txt")
-                        val sw = StringWriter()
-                        exportException.printStackTrace(PrintWriter(sw))
-                        errFile.writeText("TRANSCODE ERROR:\nCode: ${exportException.errorCode}\nMessage: ${exportException.message}\n\n$sw")
+                        File(logDir, "error_${System.currentTimeMillis()}.txt").writeText(sw.toString())
                     } catch (_: Exception) {}
 
-                    updateNotification("Transcode Failed: ${exportException.message}")
+                    updateNotification("Transcode Failed: $rootCause")
+
+                    // Broadcast the FULL error directly to the phone screen
                     sendBroadcast(Intent("MENKU_PROXY_ERROR").apply {
-                        putExtra("ERROR_MSG", exportException.message)
+                        putExtra("ERROR_MSG", "${exportException.message}\nCause: $rootCause")
                     })
                     stopForeground(STOP_FOREGROUND_DETACH)
                     stopSelf()
@@ -96,6 +99,7 @@ class ProxyService : Service() {
             })
             .build()
 
+        // Downscale to 360p
         val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
             .setEffects(
                 Effects(
