@@ -1,16 +1,23 @@
 package com.personal.menkueditor
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -32,8 +40,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // 1. Setup Global Crash Logger
         setupCrashLogger()
 
         setContent {
@@ -42,7 +48,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = Color(0xFF121212)
                 ) {
-                    StorageSetupScreen()
+                    MainScreen()
                 }
             }
         }
@@ -64,7 +70,6 @@ class MainActivity : ComponentActivity() {
 
                 logFile.writeText("CRASH ON THREAD: ${thread.name}\n\n$sw")
             } catch (e: Exception) {
-                // If logging to file fails, ignore so default handler can still run
             } finally {
                 defaultHandler?.uncaughtException(thread, throwable)
             }
@@ -73,39 +78,62 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun StorageSetupScreen() {
+fun MainScreen() {
     val context = LocalContext.current
-    var hasStoragePermission by remember { mutableStateOf(checkStoragePermission()) }
-    var folderStatus by remember { mutableStateOf("Pending setup...") }
+    var hasPermission by remember { mutableStateOf(checkStoragePermission()) }
+    var statusText by remember { mutableStateOf("Ready to ingest video.") }
+    var isProcessing by remember { mutableStateOf(false) }
 
-    fun initializeFolders() {
-        try {
-            val root = File(Environment.getExternalStorageDirectory(), "MenkuEditor")
-            val subFolders = listOf("Videos", "Images", "Music", "Projects", ".proxies", "logs")
-            
-            var createdCount = 0
-            for (folderName in subFolders) {
-                val folder = File(root, folderName)
-                if (!folder.exists()) {
-                    if (folder.mkdirs()) createdCount++
-                } else {
-                    createdCount++
+    // BroadcastReceiver to get notified when ProxyService finishes
+    DisposableEffect(context) {
+        val filter = IntentFilter().apply {
+            addAction("MENKU_PROXY_COMPLETE")
+            addAction("MENKU_PROXY_ERROR")
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                isProcessing = false
+                when (intent?.action) {
+                    "MENKU_PROXY_COMPLETE" -> {
+                        val path = intent.getStringExtra("OUTPUT_PATH") ?: ""
+                        val file = File(path)
+                        val sizeMb = file.length() / (1024 * 1024)
+                        statusText = "Proxy Created! ✅\nSaved: ${file.name}\nSize: ${sizeMb}MB (360p)"
+                    }
+                    "MENKU_PROXY_ERROR" -> {
+                        val err = intent.getStringExtra("ERROR_MSG") ?: "Unknown error"
+                        statusText = "Error: $err ❌"
+                    }
                 }
             }
-
-            folderStatus = if (createdCount == subFolders.size) {
-                "Folders verified!\n/sdcard/MenkuEditor/"
-            } else {
-                "Created $createdCount/${subFolders.size} folders."
-            }
-        } catch (e: Exception) {
-            folderStatus = "Error creating folders: ${e.message}"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose {
+            context.unregisterReceiver(receiver)
         }
     }
 
-    LaunchedEffect(hasStoragePermission) {
-        if (hasStoragePermission) {
-            initializeFolders()
+    // Video Picker Launcher
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isProcessing = true
+            statusText = "Transcoding to 360p proxy in background..."
+
+            val intent = Intent(context, ProxyService::class.java).apply {
+                putExtra("INPUT_URI", uri.toString())
+                putExtra("OUTPUT_NAME", "proxy_${System.currentTimeMillis()}.mp4")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 
@@ -123,87 +151,54 @@ fun StorageSetupScreen() {
             fontWeight = FontWeight.Bold
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "Storage & Engine Initialization",
-            color = Color(0xFF888888),
+            text = "Phase 2: Ingest & Proxy Engine",
+            color = Color(0xFF03DAC5),
             fontSize = 14.sp
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(30.dp))
 
-        if (!hasStoragePermission) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "Storage Permission Required",
-                        color = Color(0xFFFFB74D),
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp
-                    )
+                Text(
+                    text = "360p Proxy Transcoder",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = statusText,
+                    color = Color.LightGray,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+
+                if (isProcessing) {
+                    CircularProgressIndicator(color = Color(0xFF03DAC5))
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "To allow maximum scrubbing speed without lagging your Redmi 15C, grant All Files Access to manage /MenkuEditor/.",
-                        color = Color.LightGray,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Text("HyperOS background lock active...", color = Color.Gray, fontSize = 12.sp)
+                } else {
                     Button(
                         onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                context.startActivity(intent)
-                            }
+                            videoPickerLauncher.launch("video/*")
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5))
                     ) {
-                        Text("Grant Permission", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        } else {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "Storage Ready ✅",
-                        color = Color(0xFF03DAC5),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = folderStatus,
-                        color = Color.LightGray,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = {
-                            // Test the crash logger intentionally!
-                            throw RuntimeException("Crash Logger Test: Verification Successful!")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFCF6679))
-                    ) {
-                        Text("Test Crash Logger", color = Color.Black)
+                        Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.Black)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Pick Video to Test Proxy", color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
             }
