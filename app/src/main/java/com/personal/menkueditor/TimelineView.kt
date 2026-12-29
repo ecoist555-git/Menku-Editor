@@ -35,6 +35,7 @@ fun TimelineView(
     onMoveTrackUp: (Int) -> Unit,
     onMoveTrackDown: (Int) -> Unit,
     onDeleteTrack: (Track) -> Unit,
+    onClipMoved: (Clip, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val pixelsPerSecond = 80f
@@ -81,7 +82,7 @@ fun TimelineView(
         // --- 2. Tracks & Ruler Workspace ---
         Row(modifier = Modifier.fillMaxSize()) {
 
-            // LEFT COLUMN: Track Headers (Widened to 135dp to fit all buttons)
+            // LEFT COLUMN: Track Headers
             Column(
                 modifier = Modifier
                     .width(135.dp)
@@ -110,7 +111,7 @@ fun TimelineView(
                 }
             }
 
-            // RIGHT COLUMN: Horizontal Scrollable Ruler + Clip Lanes
+            // RIGHT COLUMN: Ruler + Clip Lanes
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -134,7 +135,8 @@ fun TimelineView(
                             clips = trackClips,
                             pixelsPerMs = pixelsPerMs,
                             selectedClipId = selectedClipId,
-                            onSelectClip = onSelectClip
+                            onSelectClip = onSelectClip,
+                            onClipMoved = onClipMoved
                         )
                     }
                 }
@@ -254,7 +256,8 @@ fun TrackLane(
     clips: List<Clip>,
     pixelsPerMs: Float,
     selectedClipId: String?,
-    onSelectClip: (String?) -> Unit
+    onSelectClip: (String?) -> Unit,
+    onClipMoved: (Clip, Long) -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -287,6 +290,14 @@ fun TrackLane(
                         color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(6.dp)
                     )
+                    // Slide clips horizontally across time!
+                    .pointerInput(clip.id) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val deltaMs = (dragAmount.x / pixelsPerMs).toLong()
+                            onClipMoved(clip, deltaMs)
+                        }
+                    }
                     .clickable {
                         onSelectClip(if (isSelected) null else clip.id)
                     }
