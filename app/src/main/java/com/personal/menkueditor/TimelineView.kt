@@ -4,8 +4,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 @Composable
 fun TimelineView(
@@ -32,6 +36,7 @@ fun TimelineView(
     currentPlayheadMs: Long,
     onSeek: (Long) -> Unit,
     isPlaying: Boolean,
+    onUserInteracting: () -> Unit,
     selectedClipId: String?,
     selectedTrackId: String,
     onSelectClip: (String?) -> Unit,
@@ -47,6 +52,13 @@ fun TimelineView(
 
     val horizontalScrollState = rememberScrollState()
     val verticalScrollState = rememberScrollState()
+
+    // Stop playback immediately when user touches/drags timeline
+    LaunchedEffect(horizontalScrollState.isScrollInProgress) {
+        if (horizontalScrollState.isScrollInProgress) {
+            onUserInteracting()
+        }
+    }
 
     Row(
         modifier = modifier
@@ -91,7 +103,6 @@ fun TimelineView(
             }
         }
 
-        // Expand Tab (when collapsed)
         if (!isLayerPanelVisible) {
             Box(
                 modifier = Modifier
@@ -111,19 +122,18 @@ fun TimelineView(
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            // Viewport center calculated strictly within this right box!
             val halfViewportWidth = maxWidth / 2
             val totalTimelineWidthDp = ((project.durationMs * pixelsPerMs).coerceAtLeast(600f)).dp
 
-            // Two-way synchronization between scroll and center playhead
+            // Two-way sync: finger scrolling scrubs video
             LaunchedEffect(horizontalScrollState.value, horizontalScrollState.isScrollInProgress) {
                 if (horizontalScrollState.isScrollInProgress) {
                     val centerSeekMs = (horizontalScrollState.value / pixelsPerMs).toLong()
-                    // Clamped strictly at 0ms: never goes past starting line!
                     onSeek(centerSeekMs.coerceIn(0L, project.durationMs))
                 }
             }
 
+            // Playback sync: timeline glides smoothly under needle during video play
             LaunchedEffect(currentPlayheadMs) {
                 if (!horizontalScrollState.isScrollInProgress) {
                     val targetScroll = (currentPlayheadMs * pixelsPerMs).toInt()
@@ -131,13 +141,12 @@ fun TimelineView(
                 }
             }
 
-            // Scrollable Timeline Content
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .horizontalScroll(horizontalScrollState)
             ) {
-                // Starting padding: at scroll=0, 0s is locked exactly in the center!
+                // Starting padding: at scroll=0, 0s is locked exactly at the center needle!
                 Spacer(modifier = Modifier.width(halfViewportWidth))
 
                 Column(
@@ -148,7 +157,9 @@ fun TimelineView(
                 ) {
                     TimeRuler(
                         durationMs = project.durationMs,
-                        pixelsPerSecond = pixelsPerSecond
+                        pixelsPerSecond = pixelsPerSecond,
+                        onUserInteracting = onUserInteracting,
+                        onSeek = onSeek
                     )
 
                     project.tracks.forEach { track ->
@@ -164,11 +175,10 @@ fun TimelineView(
                     }
                 }
 
-                // Ending padding: allows scrubbing all the way to the end mark
                 Spacer(modifier = Modifier.width(halfViewportWidth))
             }
 
-            // FIXED CENTER NEEDLE
+            // Fixed Center Playhead Needle
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -226,14 +236,32 @@ fun TrackHeader(
 @Composable
 fun TimeRuler(
     durationMs: Long,
-    pixelsPerSecond: Float
+    pixelsPerSecond: Float,
+    onUserInteracting: () -> Unit,
+    onSeek: (Long) -> Unit
 ) {
     val totalSeconds = (durationMs / 1000).toInt() + 1
+    val pixelsPerMs = pixelsPerSecond / 1000f
 
     Row(
         modifier = Modifier
             .height(30.dp)
             .background(Color(0xFF1E1E1E))
+            // Touching ruler immediately halts playback and scrubs video
+            .pointerInput(durationMs) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    onUserInteracting()
+                    val initialSeekMs = (down.position.x / pixelsPerMs).toLong()
+                    onSeek(initialSeekMs.coerceIn(0L, durationMs))
+
+                    drag(down.id) { change ->
+                        change.consume()
+                        val dragSeekMs = (change.position.x / pixelsPerMs).toLong()
+                        onSeek(dragSeekMs.coerceIn(0L, durationMs))
+                    }
+                }
+            }
     ) {
         for (sec in 0..totalSeconds) {
             Box(
@@ -293,13 +321,11 @@ fun TrackLane(
                         color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(6.dp)
                     )
-                    // Tap gesture handler: selects text, image, or video instantly
                     .pointerInput(clip.id) {
                         detectTapGestures {
                             onSelectClip(if (isSelected) null else clip.id)
                         }
                     }
-                    // Drag gesture handler: moves clip along timeline
                     .pointerInput(clip.id) {
                         detectDragGestures(
                             onDragStart = { onSelectClip(clip.id) },
