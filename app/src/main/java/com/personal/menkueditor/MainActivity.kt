@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
                 throwable.printStackTrace(pw)
 
                 logFile.writeText("CRASH ON THREAD: ${thread.name}\n\n$sw")
-            } catch (_: Exception) {
+            } catch (e: Exception) {
             } finally {
                 defaultHandler?.uncaughtException(thread, throwable)
             }
@@ -92,7 +92,6 @@ fun EditorStudioScreen() {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
 
-    // Native ExoPlayer preview engine for the Canvas
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
             playWhenReady = false
@@ -149,20 +148,18 @@ fun EditorStudioScreen() {
     var selectedClipId by remember { mutableStateOf<String?>(null) }
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
 
-    // REAL MEDIA PICKER: Drop real videos from your Redmi 15C onto the selected track!
+    // Real Media Picker
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
             try {
-                // Read video duration
                 val retriever = MediaMetadataRetriever()
                 retriever.setDataSource(context, uri)
                 val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 val realDurationMs = durationStr?.toLongOrNull() ?: 5000L
                 retriever.release()
 
-                // Target track: currently selected clip's track or lowest track
                 val selectedClip = project.clips.find { it.id == selectedClipId }
                 val targetTrackId = selectedClip?.trackId ?: project.tracks.lastOrNull()?.id ?: "track_main"
 
@@ -182,16 +179,16 @@ fun EditorStudioScreen() {
                 selectedClipId = newClip.id
                 project = project.copy(clips = updatedClips, durationMs = newProjectDuration)
 
-                // Load into Preview Player immediately!
                 loadedVideoUri = uri.toString()
                 exoPlayer.setMediaItem(MediaItem.fromUri(uri))
                 exoPlayer.prepare()
                 exoPlayer.seekTo(0L)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+            }
         }
     }
 
-    // Sync Preview Player when Playhead moves
+    // Sync Preview Player with Playhead
     LaunchedEffect(playheadMs) {
         val activeVideoClip = project.clips.find {
             it.mediaType == MediaType.VIDEO &&
@@ -221,7 +218,6 @@ fun EditorStudioScreen() {
         }
     }
 
-    // DELETE SELECTED CLIP (🗑️)
     fun deleteSelectedClip() {
         if (selectedClipId == null) return
         val updatedClips = project.clips.filter { it.id != selectedClipId }.toMutableList()
@@ -308,7 +304,6 @@ fun EditorStudioScreen() {
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
 
-    // Find active clip at the playhead
     val activeClipAtPlayhead = project.clips.find {
         playheadMs >= it.timelineStartMs && playheadMs < (it.timelineStartMs + it.durationMs)
     }
@@ -324,7 +319,6 @@ fun EditorStudioScreen() {
             contentAlignment = Alignment.Center
         ) {
             if (loadedVideoUri != null && activeClipAtPlayhead?.mediaType == MediaType.VIDEO) {
-                // Live Video Canvas View
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -335,7 +329,6 @@ fun EditorStudioScreen() {
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Overlay text or info preview
                 val currentTrack = project.tracks.find { it.id == selectedClip?.trackId }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -403,7 +396,7 @@ fun EditorStudioScreen() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val hasSelection = selectedClipId != null
 
-                // + MEDIA BUTTON: Pick real videos from your phone
+                // + MEDIA (Pick video from phone)
                 IconButton(
                     onClick = { mediaPickerLauncher.launch("video/*") },
                     modifier = Modifier.size(30.dp)
@@ -488,4 +481,20 @@ fun EditorStudioScreen() {
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(12.dp))
                     Spacer(modifier = Modifier.width(2.dp))
-                    Text("Track", color = Color.Black, fontSize = 10.sp, fon
+                    Text("Track", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // --- BOTTOM AREA: Interactive Timeline ---
+        TimelineView(
+            project = project,
+            currentPlayheadMs = playheadMs,
+            onSeek = { seekTime ->
+                playheadMs = seekTime
+            },
+            selectedClipId = selectedClipId,
+            onSelectClip = { clipId ->
+                selectedClipId = clipId
+            },
+            onDeleteT
