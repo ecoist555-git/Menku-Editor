@@ -1,9 +1,13 @@
 package com.personal.menkueditor
 
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +17,8 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,9 +28,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -79,7 +89,21 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun EditorStudioScreen() {
-    val activity = LocalContext.current as? ComponentActivity
+    val context = LocalContext.current
+    val activity = context as? ComponentActivity
+
+    // Native ExoPlayer preview engine for the Canvas
+    val exoPlayer = remember {
+        ExoPlayer.Builder(context).build().apply {
+            playWhenReady = false
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
 
     var project by remember {
         mutableStateOf(
@@ -94,7 +118,7 @@ fun EditorStudioScreen() {
                 clips = mutableListOf(
                     Clip(
                         trackId = "track_main",
-                        title = "Main Clip (0s-10s)",
+                        title = "Sample Video",
                         mediaType = MediaType.VIDEO,
                         sourceUri = "",
                         timelineStartMs = 0L,
@@ -102,7 +126,7 @@ fun EditorStudioScreen() {
                     ),
                     Clip(
                         trackId = "track_pip",
-                        title = "Logo / Photo",
+                        title = "Sample Photo",
                         mediaType = MediaType.IMAGE,
                         sourceUri = "",
                         timelineStartMs = 2000L,
@@ -110,7 +134,7 @@ fun EditorStudioScreen() {
                     ),
                     Clip(
                         trackId = "track_overlay",
-                        title = "Title Text",
+                        title = "Sample Text",
                         mediaType = MediaType.TEXT,
                         sourceUri = "",
                         timelineStartMs = 1000L,
@@ -123,6 +147,69 @@ fun EditorStudioScreen() {
 
     var playheadMs by remember { mutableStateOf(2500L) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
+    var loadedVideoUri by remember { mutableStateOf<String?>(null) }
+
+    // REAL MEDIA PICKER: Drop real videos from your Redmi 15C onto the selected track!
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                // Read video duration
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(context, uri)
+                val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                val realDurationMs = durationStr?.toLongOrNull() ?: 5000L
+                retriever.release()
+
+                // Target track: currently selected clip's track or lowest track
+                val selectedClip = project.clips.find { it.id == selectedClipId }
+                val targetTrackId = selectedClip?.trackId ?: project.tracks.lastOrNull()?.id ?: "track_main"
+
+                val newClip = Clip(
+                    id = UUID.randomUUID().toString(),
+                    trackId = targetTrackId,
+                    title = "Video Clip",
+                    mediaType = MediaType.VIDEO,
+                    sourceUri = uri.toString(),
+                    timelineStartMs = playheadMs,
+                    durationMs = realDurationMs
+                )
+
+                val updatedClips = project.clips.toMutableList().apply { add(newClip) }
+                val newProjectDuration = maxOf(project.durationMs, playheadMs + realDurationMs + 2000L)
+
+                selectedClipId = newClip.id
+                project = project.copy(clips = updatedClips, durationMs = newProjectDuration)
+
+                // Load into Preview Player immediately!
+                loadedVideoUri = uri.toString()
+                exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+                exoPlayer.prepare()
+                exoPlayer.seekTo(0L)
+            } catch (_: Exception) {}
+        }
+    }
+
+    // Sync Preview Player when Playhead moves
+    LaunchedEffect(playheadMs) {
+        val activeVideoClip = project.clips.find {
+            it.mediaType == MediaType.VIDEO &&
+                it.sourceUri.isNotEmpty() &&
+                playheadMs >= it.timelineStartMs &&
+                playheadMs < (it.timelineStartMs + it.durationMs)
+        }
+
+        if (activeVideoClip != null) {
+            if (loadedVideoUri != activeVideoClip.sourceUri) {
+                loadedVideoUri = activeVideoClip.sourceUri
+                exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(activeVideoClip.sourceUri)))
+                exoPlayer.prepare()
+            }
+            val clipInternalTime = (playheadMs - activeVideoClip.timelineStartMs) + activeVideoClip.sourceStartMs
+            exoPlayer.seekTo(clipInternalTime)
+        }
+    }
 
     fun deleteTrack(track: Track) {
         val updatedTracks = project.tracks.filter { it.id != track.id }.toMutableList()
@@ -134,34 +221,35 @@ fun EditorStudioScreen() {
         }
     }
 
-    // TRUE LAYER SWAP (BRING FORWARD ⬆️):
-    // The track holding this clip switches places with the track above it!
+    // DELETE SELECTED CLIP (🗑️)
+    fun deleteSelectedClip() {
+        if (selectedClipId == null) return
+        val updatedClips = project.clips.filter { it.id != selectedClipId }.toMutableList()
+        selectedClipId = null
+        project = project.copy(clips = updatedClips)
+    }
+
     fun bringSelectedClipForward() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == selected.trackId }
 
         if (currentTrackIndex > 0) {
             val updatedTracks = project.tracks.toMutableList()
-            // Swap places with track above (index - 1)
             val temp = updatedTracks[currentTrackIndex]
             updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex - 1]
             updatedTracks[currentTrackIndex - 1] = temp
 
-            // Update zIndexes so top row remains highest depth
             updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
             project = project.copy(tracks = updatedTracks)
         }
     }
 
-    // TRUE LAYER SWAP (SEND BACKWARD ⬇️):
-    // The track holding this clip switches places with the track below it!
     fun sendSelectedClipBackward() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == selected.trackId }
 
         if (currentTrackIndex < project.tracks.size - 1 && currentTrackIndex != -1) {
             val updatedTracks = project.tracks.toMutableList()
-            // Swap places with track below (index + 1)
             val temp = updatedTracks[currentTrackIndex]
             updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex + 1]
             updatedTracks[currentTrackIndex + 1] = temp
@@ -171,7 +259,6 @@ fun EditorStudioScreen() {
         }
     }
 
-    // SPLIT / CUT TOOL (✂️)
     fun splitSelectedClip() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val clipStart = selected.timelineStartMs
@@ -221,9 +308,14 @@ fun EditorStudioScreen() {
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
 
+    // Find active clip at the playhead
+    val activeClipAtPlayhead = project.clips.find {
+        playheadMs >= it.timelineStartMs && playheadMs < (it.timelineStartMs + it.durationMs)
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // --- TOP AREA: Preview Box Placeholder ---
+        // --- TOP AREA: Live Canvas Preview Box ---
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -231,35 +323,49 @@ fun EditorStudioScreen() {
                 .background(Color(0xFF000000)),
             contentAlignment = Alignment.Center
         ) {
-            val currentTrack = project.tracks.find { it.id == selectedClip?.trackId }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "CANVAS PREVIEW (1080p Target)",
-                    color = Color.DarkGray,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+            if (loadedVideoUri != null && activeClipAtPlayhead?.mediaType == MediaType.VIDEO) {
+                // Live Video Canvas View
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+            } else {
+                // Overlay text or info preview
+                val currentTrack = project.tracks.find { it.id == selectedClip?.trackId }
 
-                if (selectedClip != null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Selected: ${selectedClip.title}",
-                        color = Color(0xFF03DAC5),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = "CANVAS PREVIEW",
+                        color = Color.DarkGray,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "Layer: ${currentTrack?.name} (Depth Z: ${currentTrack?.zIndex}) | Starts: ${selectedClip.timelineStartMs / 1000f}s | Len: ${selectedClip.durationMs / 1000f}s",
-                        color = Color.LightGray,
-                        fontSize = 11.sp
-                    )
-                } else {
-                    Text(
-                        text = "Tap any clip on the timeline to select, split & layer it",
-                        color = Color.Gray,
-                        fontSize = 12.sp
-                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    if (selectedClip != null) {
+                        Text(
+                            text = "Selected: ${selectedClip.title}",
+                            color = Color(0xFF03DAC5),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Layer: ${currentTrack?.name} (Depth Z: ${currentTrack?.zIndex})",
+                            color = Color.LightGray,
+                            fontSize = 11.sp
+                        )
+                    } else {
+                        Text(
+                            text = "Tap '+ Media' to load a real video from your phone",
+                            color = Color.Gray,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
             }
         }
@@ -269,7 +375,7 @@ fun EditorStudioScreen() {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E1E1E))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -297,11 +403,24 @@ fun EditorStudioScreen() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val hasSelection = selectedClipId != null
 
+                // + MEDIA BUTTON: Pick real videos from your phone
+                IconButton(
+                    onClick = { mediaPickerLauncher.launch("video/*") },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        Icons.Default.VideoLibrary,
+                        contentDescription = "Add Video",
+                        tint = Color(0xFF03DAC5),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 // ✂️ SPLIT / CUT BUTTON
                 IconButton(
                     onClick = { splitSelectedClip() },
                     enabled = canSplit,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
                         Icons.Default.ContentCut,
@@ -311,13 +430,25 @@ fun EditorStudioScreen() {
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                // 🗑️ DELETE CLIP BUTTON
+                IconButton(
+                    onClick = { deleteSelectedClip() },
+                    enabled = hasSelection,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Delete Clip",
+                        tint = if (hasSelection) Color(0xFFE57373) else Color.DarkGray,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
 
-                // ⬇️ Send Layer Backward (Swaps Seat with track below)
+                // ⬇️ Send Layer Backward
                 IconButton(
                     onClick = { sendSelectedClipBackward() },
                     enabled = hasSelection,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
                         Icons.Default.ArrowDownward,
@@ -327,11 +458,11 @@ fun EditorStudioScreen() {
                     )
                 }
 
-                // ⬆️ Bring Layer Forward (Swaps Seat with track above)
+                // ⬆️ Bring Layer Forward
                 IconButton(
                     onClick = { bringSelectedClipForward() },
                     enabled = hasSelection,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
                         Icons.Default.ArrowUpward,
@@ -341,7 +472,7 @@ fun EditorStudioScreen() {
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
                 Button(
                     onClick = {
@@ -352,36 +483,9 @@ fun EditorStudioScreen() {
                         project = project.copy(tracks = updated)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5)),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(12.dp))
                     Spacer(modifier = Modifier.width(2.dp))
-                    Text("Track", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        // --- BOTTOM AREA: Interactive Timeline ---
-        TimelineView(
-            project = project,
-            currentPlayheadMs = playheadMs,
-            onSeek = { seekTime ->
-                playheadMs = seekTime
-            },
-            selectedClipId = selectedClipId,
-            onSelectClip = { clipId ->
-                selectedClipId = clipId
-            },
-            onDeleteTrack = { track ->
-                deleteTrack(track)
-            },
-            onClipMoved = { clip, deltaMs ->
-                onClipMoved(clip, deltaMs)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.58f)
-        )
-    }
-}
+                    Text("Track", color = Color.Black, fontSize = 10.sp, fon
