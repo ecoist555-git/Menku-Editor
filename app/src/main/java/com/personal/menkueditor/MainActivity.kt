@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,7 +22,6 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
@@ -50,7 +48,7 @@ class MainActivity : ComponentActivity() {
                 val baseDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
                 if (!baseDir.exists()) baseDir.mkdirs()
 
-                val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(Date())
                 val logFile = File(baseDir, "crash_$timeStamp.txt")
 
                 val sw = StringWriter()
@@ -68,19 +66,18 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun EditorStudioScreen() {
-    // 1. Initialize Sample Project with Universal Tracks
+    // Top of list = Top visual layer (front)
     var project by remember {
         mutableStateOf(
             Project(
                 name = "My First Menku Cut",
-                durationMs = 15000L, // 15 seconds
+                durationMs = 15000L,
                 tracks = mutableListOf(
                     Track(id = "track_overlay", name = "Overlay Text", zIndex = 2),
                     Track(id = "track_pip", name = "Picture-in-Picture", zIndex = 1),
                     Track(id = "track_main", name = "Main Video", zIndex = 0)
                 ),
                 clips = mutableListOf(
-                    // Clip on Main Video track
                     Clip(
                         trackId = "track_main",
                         title = "Main Clip (0s-10s)",
@@ -89,7 +86,6 @@ fun EditorStudioScreen() {
                         timelineStartMs = 0L,
                         durationMs = 10000L
                     ),
-                    // Clip on PIP track
                     Clip(
                         trackId = "track_pip",
                         title = "Logo / Photo",
@@ -98,7 +94,6 @@ fun EditorStudioScreen() {
                         timelineStartMs = 2000L,
                         durationMs = 5000L
                     ),
-                    // Text title on top track
                     Clip(
                         trackId = "track_overlay",
                         title = "Title Text",
@@ -115,25 +110,40 @@ fun EditorStudioScreen() {
     var playheadMs by remember { mutableStateOf(2500L) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
 
-    fun moveTrackUp(track: Track) {
-        val currentZ = track.zIndex
-        val higherTrack = project.tracks.find { it.zIndex == currentZ + 1 }
-        if (higherTrack != null) {
-            track.zIndex = currentZ + 1
-            higherTrack.zIndex = currentZ
-            project = project.copy(tracks = ArrayList(project.tracks))
+    // Instant swap reordering: 0 lag, instant recompose
+    fun moveTrackUp(index: Int) {
+        if (index > 0) {
+            val updated = project.tracks.toMutableList()
+            val temp = updated[index]
+            updated[index] = updated[index - 1]
+            updated[index - 1] = temp
+
+            // Recalculate zIndex so top of list is highest depth
+            updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
+            project = project.copy(tracks = updated)
         }
     }
 
-    fun moveTrackDown(track: Track) {
-        val currentZ = track.zIndex
-        if (currentZ > 0) {
-            val lowerTrack = project.tracks.find { it.zIndex == currentZ - 1 }
-            if (lowerTrack != null) {
-                track.zIndex = currentZ - 1
-                lowerTrack.zIndex = currentZ
-                project = project.copy(tracks = ArrayList(project.tracks))
-            }
+    fun moveTrackDown(index: Int) {
+        if (index < project.tracks.size - 1) {
+            val updated = project.tracks.toMutableList()
+            val temp = updated[index]
+            updated[index] = updated[index + 1]
+            updated[index + 1] = temp
+
+            updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
+            project = project.copy(tracks = updated)
+        }
+    }
+
+    fun deleteTrack(track: Track) {
+        // Remove track and any clips sitting on that track
+        val updatedTracks = project.tracks.filter { it.id != track.id }.toMutableList()
+        val updatedClips = project.clips.filter { it.trackId != track.id }.toMutableList()
+        updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+        project = project.copy(tracks = updatedTracks, clips = updatedClips)
+        if (selectedClipId != null && updatedClips.none { it.id == selectedClipId }) {
+            selectedClipId = null
         }
     }
 
@@ -166,7 +176,7 @@ fun EditorStudioScreen() {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Depth (Z): ${project.tracks.find { it.id == selectedClip.trackId }?.zIndex}",
+                        text = "Layer Depth (Z): ${project.tracks.find { it.id == selectedClip.trackId }?.zIndex}",
                         color = Color.LightGray,
                         fontSize = 11.sp
                     )
@@ -198,12 +208,12 @@ fun EditorStudioScreen() {
 
             Button(
                 onClick = {
-                    // Add a new track with next higher z-index!
-                    val nextZ = (project.tracks.maxOfOrNull { it.zIndex } ?: 0) + 1
-                    project.tracks.add(
-                        Track(name = "Layer $nextZ", zIndex = nextZ)
-                    )
-                    project = project.copy(tracks = ArrayList(project.tracks))
+                    val nextNumber = project.tracks.size + 1
+                    val updated = project.tracks.toMutableList()
+                    // Add new track at top (index 0)
+                    updated.add(0, Track(name = "Layer $nextNumber", zIndex = updated.size))
+                    updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
+                    project = project.copy(tracks = updated)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5)),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -226,11 +236,14 @@ fun EditorStudioScreen() {
             onSelectClip = { clipId ->
                 selectedClipId = clipId
             },
-            onMoveTrackUp = { track ->
-                moveTrackUp(track)
+            onMoveTrackUp = { index ->
+                moveTrackUp(index)
             },
-            onMoveTrackDown = { track ->
-                moveTrackDown(track)
+            onMoveTrackDown = { index ->
+                moveTrackDown(index)
+            },
+            onDeleteTrack = { track ->
+                deleteTrack(track)
             },
             modifier = Modifier
                 .fillMaxWidth()
