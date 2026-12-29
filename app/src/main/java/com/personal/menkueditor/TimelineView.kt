@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -32,7 +33,9 @@ fun TimelineView(
     onSeek: (Long) -> Unit,
     isPlaying: Boolean,
     selectedClipId: String?,
+    selectedTrackId: String,
     onSelectClip: (String?) -> Unit,
+    onSelectTrack: (String) -> Unit,
     onDeleteTrack: (Track) -> Unit,
     onClipMoved: (Clip, Long) -> Unit,
     modifier: Modifier = Modifier
@@ -45,133 +48,134 @@ fun TimelineView(
     val horizontalScrollState = rememberScrollState()
     val verticalScrollState = rememberScrollState()
 
-    // Sync fixed center playhead during manual finger scroll
-    LaunchedEffect(horizontalScrollState.value, horizontalScrollState.isScrollInProgress) {
-        if (horizontalScrollState.isScrollInProgress) {
-            val centerSeekMs = (horizontalScrollState.value / pixelsPerMs).toLong()
-            onSeek(centerSeekMs.coerceIn(0L, project.durationMs))
-        }
-    }
-
-    // Sync scroll position during active video playback
-    LaunchedEffect(currentPlayheadMs) {
-        if (!horizontalScrollState.isScrollInProgress) {
-            val targetScroll = (currentPlayheadMs * pixelsPerMs).toInt()
-            horizontalScrollState.scrollTo(targetScroll)
-        }
-    }
-
-    BoxWithConstraints(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(0xFF141414))
     ) {
-        val halfViewportWidth = maxWidth / 2
-        val totalTimelineWidthDp = ((project.durationMs * pixelsPerMs).coerceAtLeast(600f)).dp
-
-        Row(modifier = Modifier.fillMaxSize()) {
-
-            // --- 1. COLLAPSIBLE LEFT COLUMN: Layer Headers ---
-            AnimatedVisibility(visible = isLayerPanelVisible) {
-                Column(
-                    modifier = Modifier
-                        .width(115.dp)
-                        .fillMaxHeight()
-                        .verticalScroll(verticalScrollState)
-                        .background(Color(0xFF1A1A1A))
-                ) {
-                    // Header with collapse button
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(30.dp)
-                            .background(Color(0xFF222222))
-                            .padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("LAYERS", color = Color.Gray, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        IconButton(
-                            onClick = { isLayerPanelVisible = false },
-                            modifier = Modifier.size(20.dp)
-                        ) {
-                            Icon(Icons.Default.ChevronLeft, contentDescription = "Collapse", tint = Color.LightGray)
-                        }
-                    }
-
-                    project.tracks.forEach { track ->
-                        TrackHeader(
-                            track = track,
-                            onDelete = { onDeleteTrack(track) }
-                        )
-                    }
-                }
-            }
-
-            // Expand Tab (when collapsed)
-            if (!isLayerPanelVisible) {
-                Box(
-                    modifier = Modifier
-                        .width(22.dp)
-                        .fillMaxHeight()
-                        .background(Color(0xFF1E1E1E))
-                        .clickable { isLayerPanelVisible = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "Expand", tint = Color(0xFF03DAC5), modifier = Modifier.size(18.dp))
-                }
-            }
-
-            // --- 2. RIGHT COLUMN: Fixed-Center Scrolling Timeline ---
-            Box(
+        // --- 1. COLLAPSIBLE LEFT COLUMN: Layer Headers ---
+        AnimatedVisibility(visible = isLayerPanelVisible) {
+            Column(
                 modifier = Modifier
-                    .weight(1f)
+                    .width(115.dp)
                     .fillMaxHeight()
+                    .verticalScroll(verticalScrollState)
+                    .background(Color(0xFF1A1A1A))
             ) {
-                // Scrollable content with half-screen padding at start and end
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .horizontalScroll(horizontalScrollState)
+                        .fillMaxWidth()
+                        .height(30.dp)
+                        .background(Color(0xFF222222))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Spacer(modifier = Modifier.width(halfViewportWidth))
-
-                    Column(
-                        modifier = Modifier
-                            .width(totalTimelineWidthDp)
-                            .fillMaxHeight()
-                            .verticalScroll(verticalScrollState)
+                    Text("LAYERS", color = Color.Gray, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    IconButton(
+                        onClick = { isLayerPanelVisible = false },
+                        modifier = Modifier.size(20.dp)
                     ) {
-                        TimeRuler(
-                            durationMs = project.durationMs,
-                            pixelsPerSecond = pixelsPerSecond
-                        )
-
-                        project.tracks.forEach { track ->
-                            val trackClips = project.clips.filter { it.trackId == track.id }
-                            TrackLane(
-                                track = track,
-                                clips = trackClips,
-                                pixelsPerMs = pixelsPerMs,
-                                selectedClipId = selectedClipId,
-                                onSelectClip = onSelectClip,
-                                onClipMoved = onClipMoved
-                            )
-                        }
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "Collapse", tint = Color.LightGray)
                     }
-
-                    Spacer(modifier = Modifier.width(halfViewportWidth))
                 }
 
-                // FIXED CENTER PLAYHEAD LINE (PowerDirector Style!)
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(2.dp)
-                        .align(Alignment.Center)
-                        .background(Color(0xFF03DAC5)) // Cyan/Teal Needle
-                )
+                project.tracks.forEach { track ->
+                    TrackHeader(
+                        track = track,
+                        isSelected = track.id == selectedTrackId,
+                        onSelect = { onSelectTrack(track.id) },
+                        onDelete = { onDeleteTrack(track) }
+                    )
+                }
             }
+        }
+
+        // Expand Tab (when collapsed)
+        if (!isLayerPanelVisible) {
+            Box(
+                modifier = Modifier
+                    .width(22.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xFF1E1E1E))
+                    .clickable { isLayerPanelVisible = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.ChevronRight, contentDescription = "Expand", tint = Color(0xFF03DAC5), modifier = Modifier.size(18.dp))
+            }
+        }
+
+        // --- 2. RIGHT COLUMN: Fixed-Center Scrolling Timeline ---
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            // Viewport center calculated strictly within this right box!
+            val halfViewportWidth = maxWidth / 2
+            val totalTimelineWidthDp = ((project.durationMs * pixelsPerMs).coerceAtLeast(600f)).dp
+
+            // Two-way synchronization between scroll and center playhead
+            LaunchedEffect(horizontalScrollState.value, horizontalScrollState.isScrollInProgress) {
+                if (horizontalScrollState.isScrollInProgress) {
+                    val centerSeekMs = (horizontalScrollState.value / pixelsPerMs).toLong()
+                    // Clamped strictly at 0ms: never goes past starting line!
+                    onSeek(centerSeekMs.coerceIn(0L, project.durationMs))
+                }
+            }
+
+            LaunchedEffect(currentPlayheadMs) {
+                if (!horizontalScrollState.isScrollInProgress) {
+                    val targetScroll = (currentPlayheadMs * pixelsPerMs).toInt()
+                    horizontalScrollState.scrollTo(targetScroll)
+                }
+            }
+
+            // Scrollable Timeline Content
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(horizontalScrollState)
+            ) {
+                // Starting padding: at scroll=0, 0s is locked exactly in the center!
+                Spacer(modifier = Modifier.width(halfViewportWidth))
+
+                Column(
+                    modifier = Modifier
+                        .width(totalTimelineWidthDp)
+                        .fillMaxHeight()
+                        .verticalScroll(verticalScrollState)
+                ) {
+                    TimeRuler(
+                        durationMs = project.durationMs,
+                        pixelsPerSecond = pixelsPerSecond
+                    )
+
+                    project.tracks.forEach { track ->
+                        val trackClips = project.clips.filter { it.trackId == track.id }
+                        TrackLane(
+                            track = track,
+                            clips = trackClips,
+                            pixelsPerMs = pixelsPerMs,
+                            selectedClipId = selectedClipId,
+                            onSelectClip = onSelectClip,
+                            onClipMoved = onClipMoved
+                        )
+                    }
+                }
+
+                // Ending padding: allows scrubbing all the way to the end mark
+                Spacer(modifier = Modifier.width(halfViewportWidth))
+            }
+
+            // FIXED CENTER NEEDLE
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(2.dp)
+                    .align(Alignment.Center)
+                    .background(Color(0xFF03DAC5))
+            )
         }
     }
 }
@@ -179,13 +183,20 @@ fun TimelineView(
 @Composable
 fun TrackHeader(
     track: Track,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
     onDelete: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(55.dp)
-            .border(0.5.dp, Color(0xFF262626))
+            .border(
+                width = if (isSelected) 1.5.dp else 0.5.dp,
+                color = if (isSelected) Color(0xFF03DAC5) else Color(0xFF262626)
+            )
+            .background(if (isSelected) Color(0xFF242A2A) else Color.Transparent)
+            .clickable { onSelect() }
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -193,15 +204,15 @@ fun TrackHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.name,
-                color = Color.White,
+                color = if (isSelected) Color(0xFF03DAC5) else Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Z: ${track.zIndex}",
-                color = Color(0xFF03DAC5),
+                text = if (isSelected) "Active Target" else "Z: ${track.zIndex}",
+                color = if (isSelected) Color(0xFF80CBC4) else Color.Gray,
                 fontSize = 9.sp
             )
         }
@@ -282,11 +293,16 @@ fun TrackLane(
                         color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(6.dp)
                     )
+                    // Tap gesture handler: selects text, image, or video instantly
+                    .pointerInput(clip.id) {
+                        detectTapGestures {
+                            onSelectClip(if (isSelected) null else clip.id)
+                        }
+                    }
+                    // Drag gesture handler: moves clip along timeline
                     .pointerInput(clip.id) {
                         detectDragGestures(
-                            onDragStart = {
-                                onSelectClip(clip.id)
-                            },
+                            onDragStart = { onSelectClip(clip.id) },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 val deltaMs = (dragAmount.x / pixelsPerMs).toLong()
@@ -295,9 +311,6 @@ fun TrackLane(
                                 }
                             }
                         )
-                    }
-                    .clickable {
-                        onSelectClip(if (isSelected) null else clip.id)
                     }
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 contentAlignment = Alignment.CenterStart
