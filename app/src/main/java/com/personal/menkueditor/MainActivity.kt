@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,7 +36,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setupCrashLogger()
 
-        // 1. Immersive Fullscreen Mode: Hides the Android navigation bar buttons!
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController.hide(WindowInsetsCompat.Type.navigationBars())
@@ -121,30 +122,6 @@ fun EditorStudioScreen() {
     var playheadMs by remember { mutableStateOf(2500L) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
 
-    fun moveTrackUp(index: Int) {
-        if (index > 0) {
-            val updated = project.tracks.toMutableList()
-            val temp = updated[index]
-            updated[index] = updated[index - 1]
-            updated[index - 1] = temp
-
-            updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
-            project = project.copy(tracks = updated)
-        }
-    }
-
-    fun moveTrackDown(index: Int) {
-        if (index < project.tracks.size - 1) {
-            val updated = project.tracks.toMutableList()
-            val temp = updated[index]
-            updated[index] = updated[index + 1]
-            updated[index + 1] = temp
-
-            updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
-            project = project.copy(tracks = updated)
-        }
-    }
-
     fun deleteTrack(track: Track) {
         val updatedTracks = project.tracks.filter { it.id != track.id }.toMutableList()
         val updatedClips = project.clips.filter { it.trackId != track.id }.toMutableList()
@@ -155,17 +132,42 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Handles dragging clips across time
+    // Move Selected Clip UP (Front / Higher Track)
+    fun bringSelectedClipForward() {
+        val clip = project.clips.find { it.id == selectedClipId } ?: return
+        val sortedTracks = project.tracks.sortedBy { it.zIndex }
+        val currentTrackIndex = sortedTracks.indexOfFirst { it.id == clip.trackId }
+
+        if (currentTrackIndex < sortedTracks.size - 1) {
+            val targetTrack = sortedTracks[currentTrackIndex + 1]
+            clip.trackId = targetTrack.id
+            project = project.copy(clips = ArrayList(project.clips))
+        }
+    }
+
+    // Move Selected Clip DOWN (Back / Lower Track)
+    fun sendSelectedClipBackward() {
+        val clip = project.clips.find { it.id == selectedClipId } ?: return
+        val sortedTracks = project.tracks.sortedBy { it.zIndex }
+        val currentTrackIndex = sortedTracks.indexOfFirst { it.id == clip.trackId }
+
+        if (currentTrackIndex > 0) {
+            val targetTrack = sortedTracks[currentTrackIndex - 1]
+            clip.trackId = targetTrack.id
+            project = project.copy(clips = ArrayList(project.clips))
+        }
+    }
+
+    // Live smooth dragging with instant UI redraw
     fun onClipMoved(clip: Clip, deltaMs: Long) {
         val targetClip = project.clips.find { it.id == clip.id } ?: return
         val newStart = (targetClip.timelineStartMs + deltaMs).coerceAtLeast(0L)
         targetClip.timelineStartMs = newStart
 
-        // Auto-extend project duration if clip is moved far to the right
         if (newStart + targetClip.durationMs > project.durationMs) {
             project.durationMs = newStart + targetClip.durationMs + 2000L
         }
-        project = project.copy(clips = ArrayList(project.clips))
+        project = project.copy(clips = ArrayList(project.clips), durationMs = project.durationMs)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -179,6 +181,7 @@ fun EditorStudioScreen() {
             contentAlignment = Alignment.Center
         ) {
             val selectedClip = project.clips.find { it.id == selectedClipId }
+            val currentTrack = project.tracks.find { it.id == selectedClip?.trackId }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -191,19 +194,19 @@ fun EditorStudioScreen() {
 
                 if (selectedClip != null) {
                     Text(
-                        text = "Selected: ${selectedClip.title} (${selectedClip.mediaType})",
+                        text = "Selected: ${selectedClip.title}",
                         color = Color(0xFF03DAC5),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Layer Depth (Z): ${project.tracks.find { it.id == selectedClip.trackId }?.zIndex} | Starts at: ${selectedClip.timelineStartMs / 1000f}s",
+                        text = "Active Layer: ${currentTrack?.name} (Depth Z: ${currentTrack?.zIndex})",
                         color = Color.LightGray,
                         fontSize = 11.sp
                     )
                 } else {
                     Text(
-                        text = "Tap or drag any clip below on the timeline",
+                        text = "Tap any clip on the timeline to select & layer it",
                         color = Color.Gray,
                         fontSize = 12.sp
                     )
@@ -211,52 +214,84 @@ fun EditorStudioScreen() {
             }
         }
 
-        // --- MIDDLE ACTION BAR: Exit Button + Title + Add Track ---
+        // --- MIDDLE ACTION BAR: Exit + Title + Layer Up/Down + Add Track ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E1E1E))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // The Clean Exit Button
                 IconButton(
                     onClick = { activity?.finish() },
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(26.dp)
                 ) {
                     Icon(
                         Icons.Default.Close,
                         contentDescription = "Exit Studio",
                         tint = Color(0xFFE57373),
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "MENKU STUDIO",
+                    text = "MENKU",
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
 
-            Button(
-                onClick = {
-                    val nextNumber = project.tracks.size + 1
-                    val updated = project.tracks.toMutableList()
-                    updated.add(0, Track(name = "Layer $nextNumber", zIndex = updated.size))
-                    updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
-                    project = project.copy(tracks = updated)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5)),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+            // Master Up/Down Layer Controls for Selected Clip
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val hasSelection = selectedClipId != null
+
+                IconButton(
+                    onClick = { sendSelectedClipBackward() },
+                    enabled = hasSelection,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ArrowDownward,
+                        contentDescription = "Send Backward",
+                        tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { bringSelectedClipForward() },
+                    enabled = hasSelection,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ArrowUpward,
+                        contentDescription = "Bring Forward",
+                        tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Add Track", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+
+                Button(
+                    onClick = {
+                        val nextNumber = project.tracks.size + 1
+                        val updated = project.tracks.toMutableList()
+                        updated.add(0, Track(name = "Layer $nextNumber", zIndex = updated.size))
+                        updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
+                        project = project.copy(tracks = updated)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("Track", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -270,12 +305,6 @@ fun EditorStudioScreen() {
             selectedClipId = selectedClipId,
             onSelectClip = { clipId ->
                 selectedClipId = clipId
-            },
-            onMoveTrackUp = { index ->
-                moveTrackUp(index)
-            },
-            onMoveTrackDown = { index ->
-                moveTrackDown(index)
             },
             onDeleteTrack = { track ->
                 deleteTrack(track)
