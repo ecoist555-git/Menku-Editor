@@ -78,7 +78,7 @@ fun TimelineView(
         // --- 2. Tracks & Ruler Workspace ---
         Row(modifier = Modifier.fillMaxSize()) {
 
-            // LEFT COLUMN: Clean Track Headers (Only Delete button needed here now)
+            // LEFT COLUMN: Clean Track Headers with Delete Button
             Column(
                 modifier = Modifier
                     .width(135.dp)
@@ -133,7 +133,7 @@ fun TimelineView(
                     }
                 }
 
-                // Playhead Line
+                // Playhead Line Indicator
                 val playheadOffsetDp = (currentPlayheadMs * pixelsPerMs).dp
                 Box(
                     modifier = Modifier
@@ -260,15 +260,20 @@ fun TrackLane(
                         color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(6.dp)
                     )
-                    // Instant live drag update
+                    // Auto-select on touch + live smooth drag
                     .pointerInput(clip.id) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            val deltaMs = (dragAmount.x / pixelsPerMs).toLong()
-                            if (deltaMs != 0L) {
-                                onClipMoved(clip, deltaMs)
+                        detectDragGestures(
+                            onDragStart = {
+                                onSelectClip(clip.id)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaMs = (dragAmount.x / pixelsPerMs).toLong()
+                                if (deltaMs != 0L) {
+                                    onClipMoved(clip, deltaMs)
+                                }
                             }
-                        }
+                        )
                     }
                     .clickable {
                         onSelectClip(if (isSelected) null else clip.id)
