@@ -9,14 +9,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -28,6 +33,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupCrashLogger()
+
+        // 1. Immersive Fullscreen Mode: Hides the Android navigation bar buttons!
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController.hide(WindowInsetsCompat.Type.navigationBars())
 
         setContent {
             MaterialTheme {
@@ -66,7 +76,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun EditorStudioScreen() {
-    // Top of list = Top visual layer (front)
+    val activity = LocalContext.current as? ComponentActivity
+
     var project by remember {
         mutableStateOf(
             Project(
@@ -110,7 +121,6 @@ fun EditorStudioScreen() {
     var playheadMs by remember { mutableStateOf(2500L) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
 
-    // Instant swap reordering: 0 lag, instant recompose
     fun moveTrackUp(index: Int) {
         if (index > 0) {
             val updated = project.tracks.toMutableList()
@@ -118,7 +128,6 @@ fun EditorStudioScreen() {
             updated[index] = updated[index - 1]
             updated[index - 1] = temp
 
-            // Recalculate zIndex so top of list is highest depth
             updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
             project = project.copy(tracks = updated)
         }
@@ -137,7 +146,6 @@ fun EditorStudioScreen() {
     }
 
     fun deleteTrack(track: Track) {
-        // Remove track and any clips sitting on that track
         val updatedTracks = project.tracks.filter { it.id != track.id }.toMutableList()
         val updatedClips = project.clips.filter { it.trackId != track.id }.toMutableList()
         updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
@@ -145,6 +153,19 @@ fun EditorStudioScreen() {
         if (selectedClipId != null && updatedClips.none { it.id == selectedClipId }) {
             selectedClipId = null
         }
+    }
+
+    // Handles dragging clips across time
+    fun onClipMoved(clip: Clip, deltaMs: Long) {
+        val targetClip = project.clips.find { it.id == clip.id } ?: return
+        val newStart = (targetClip.timelineStartMs + deltaMs).coerceAtLeast(0L)
+        targetClip.timelineStartMs = newStart
+
+        // Auto-extend project duration if clip is moved far to the right
+        if (newStart + targetClip.durationMs > project.durationMs) {
+            project.durationMs = newStart + targetClip.durationMs + 2000L
+        }
+        project = project.copy(clips = ArrayList(project.clips))
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -176,13 +197,13 @@ fun EditorStudioScreen() {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Layer Depth (Z): ${project.tracks.find { it.id == selectedClip.trackId }?.zIndex}",
+                        text = "Layer Depth (Z): ${project.tracks.find { it.id == selectedClip.trackId }?.zIndex} | Starts at: ${selectedClip.timelineStartMs / 1000f}s",
                         color = Color.LightGray,
                         fontSize = 11.sp
                     )
                 } else {
                     Text(
-                        text = "Tap any clip below on the timeline to select it",
+                        text = "Tap or drag any clip below on the timeline",
                         color = Color.Gray,
                         fontSize = 12.sp
                     )
@@ -190,7 +211,7 @@ fun EditorStudioScreen() {
             }
         }
 
-        // --- MIDDLE ACTION BAR: Quick Tool Buttons ---
+        // --- MIDDLE ACTION BAR: Exit Button + Title + Add Track ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -199,18 +220,32 @@ fun EditorStudioScreen() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "MENKU STUDIO",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // The Clean Exit Button
+                IconButton(
+                    onClick = { activity?.finish() },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Exit Studio",
+                        tint = Color(0xFFE57373),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "MENKU STUDIO",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
 
             Button(
                 onClick = {
                     val nextNumber = project.tracks.size + 1
                     val updated = project.tracks.toMutableList()
-                    // Add new track at top (index 0)
                     updated.add(0, Track(name = "Layer $nextNumber", zIndex = updated.size))
                     updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
                     project = project.copy(tracks = updated)
@@ -225,7 +260,7 @@ fun EditorStudioScreen() {
             }
         }
 
-        // --- BOTTOM AREA: The Interactive Multi-Track Timeline ---
+        // --- BOTTOM AREA: Interactive Timeline ---
         TimelineView(
             project = project,
             currentPlayheadMs = playheadMs,
@@ -244,6 +279,9 @@ fun EditorStudioScreen() {
             },
             onDeleteTrack = { track ->
                 deleteTrack(track)
+            },
+            onClipMoved = { clip, deltaMs ->
+                onClipMoved(clip, deltaMs)
             },
             modifier = Modifier
                 .fillMaxWidth()
