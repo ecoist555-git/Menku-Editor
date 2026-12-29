@@ -108,7 +108,6 @@ fun EditorStudioScreen() {
         }
     }
 
-    // PURE UNIVERSAL LAYERS (No hardcoded types!)
     var project by remember {
         mutableStateOf(
             Project(
@@ -152,26 +151,62 @@ fun EditorStudioScreen() {
     var playheadMs by remember { mutableStateOf(0L) }
     var isPlaying by remember { mutableStateOf(false) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
+    var selectedTrackId by remember { mutableStateOf("layer_1") }
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
 
-    // REAL-TIME PLAYBACK ENGINE
+    // Helper: collision detection
+    fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
+        val endMs = startMs + durationMs
+        return project.clips.any {
+            it.trackId == trackId && it.id != excludeClipId &&
+                maxOf(startMs, it.timelineStartMs) < minOf(endMs, it.timelineStartMs + it.durationMs)
+        }
+    }
+
+    // Active video clip at playhead
+    val activeVideoClip = project.clips.find {
+        it.mediaType == MediaType.VIDEO &&
+            it.sourceUri.isNotEmpty() &&
+            playheadMs >= it.timelineStartMs &&
+            playheadMs < (it.timelineStartMs + it.durationMs)
+    }
+
+    // PLAYBACK SYNC: Only plays ExoPlayer when needle is INSIDE a video clip!
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
-            exoPlayer.play()
             while (isPlaying && playheadMs < project.durationMs) {
-                delay(33L) // ~30 FPS clock
+                delay(33L)
                 playheadMs = (playheadMs + 33L).coerceAtMost(project.durationMs)
             }
             if (playheadMs >= project.durationMs) {
                 isPlaying = false
-                exoPlayer.pause()
             }
-        } else {
-            exoPlayer.pause()
         }
     }
 
-    // REAL MEDIA PICKER
+    LaunchedEffect(playheadMs, isPlaying) {
+        if (activeVideoClip != null) {
+            if (loadedVideoUri != activeVideoClip.sourceUri) {
+                loadedVideoUri = activeVideoClip.sourceUri
+                exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(activeVideoClip.sourceUri)))
+                exoPlayer.prepare()
+            }
+            val internalTime = (playheadMs - activeVideoClip.timelineStartMs) + activeVideoClip.sourceStartMs
+            exoPlayer.seekTo(internalTime)
+            if (isPlaying && !exoPlayer.isPlaying) {
+                exoPlayer.play()
+            } else if (!isPlaying && exoPlayer.isPlaying) {
+                exoPlayer.pause()
+            }
+        } else {
+            // Outside video range: pause playback!
+            if (exoPlayer.isPlaying) {
+                exoPlayer.pause()
+            }
+        }
+    }
+
+    // REAL MEDIA PICKER: Drops video onto the explicitly selected track!
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -183,12 +218,12 @@ fun EditorStudioScreen() {
                 val realDurationMs = durationStr?.toLongOrNull() ?: 5000L
                 retriever.release()
 
-                val selectedClip = project.clips.find { it.id == selectedClipId }
-                val targetTrackId = selectedClip?.trackId ?: project.tracks.lastOrNull()?.id ?: "layer_1"
+                // Target track is the user's selected track!
+                val targetTrack = selectedTrackId
 
                 val newClip = Clip(
                     id = UUID.randomUUID().toString(),
-                    trackId = targetTrackId,
+                    trackId = targetTrack,
                     title = "Video Clip",
                     mediaType = MediaType.VIDEO,
                     sourceUri = uri.toString(),
@@ -211,66 +246,35 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Sync Preview Player when Playhead moves or seeks
-    LaunchedEffect(playheadMs) {
-        val activeVideoClip = project.clips.find {
-            it.mediaType == MediaType.VIDEO &&
-                it.sourceUri.isNotEmpty() &&
-                playheadMs >= it.timelineStartMs &&
-                playheadMs < (it.timelineStartMs + it.durationMs)
-        }
-
-        if (activeVideoClip != null) {
-            if (loadedVideoUri != activeVideoClip.sourceUri) {
-                loadedVideoUri = activeVideoClip.sourceUri
-                exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(activeVideoClip.sourceUri)))
-                exoPlayer.prepare()
-            }
-            val clipInternalTime = (playheadMs - activeVideoClip.timelineStartMs) + activeVideoClip.sourceStartMs
-            exoPlayer.seekTo(clipInternalTime)
-        }
-    }
-
-    // 1. MOVE INDIVIDUAL CLIP TO LANE ABOVE (⬆ Clip)
+    // MOVE CLIP UP (with collision protection!)
     fun moveSelectedClipUp() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
         if (currentTrackIndex > 0) {
             val targetTrack = project.tracks[currentTrackIndex - 1]
-            val updatedClips = project.clips.map {
-                if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+            if (!hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)) {
+                val updatedClips = project.clips.map {
+                    if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+                }
+                project = project.copy(clips = updatedClips.toMutableList())
+                selectedTrackId = targetTrack.id
             }
-            project = project.copy(clips = updatedClips.toMutableList())
         }
     }
 
-    // 2. MOVE INDIVIDUAL CLIP TO LANE BELOW (⬇ Clip)
+    // MOVE CLIP DOWN (with collision protection!)
     fun moveSelectedClipDown() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
         if (currentTrackIndex < project.tracks.size - 1 && currentTrackIndex != -1) {
             val targetTrack = project.tracks[currentTrackIndex + 1]
-            val updatedClips = project.clips.map {
-                if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+            if (!hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)) {
+                val updatedClips = project.clips.map {
+                    if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+                }
+                project = project.copy(clips = updatedClips.toMutableList())
+                selectedTrackId = targetTrack.id
             }
-            project = project.copy(clips = updatedClips.toMutableList())
-        }
-    }
-
-    // 3. MOVE ENTIRE LANE (SWAP TRACKS)
-    fun swapLaneOrder(upwards: Boolean) {
-        val clip = project.clips.find { it.id == selectedClipId } ?: return
-        val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
-        if (currentTrackIndex == -1) return
-
-        val targetIndex = if (upwards) currentTrackIndex - 1 else currentTrackIndex + 1
-        if (targetIndex in 0 until project.tracks.size) {
-            val updated = project.tracks.toMutableList()
-            val temp = updated[currentTrackIndex]
-            updated[currentTrackIndex] = updated[targetIndex]
-            updated[targetIndex] = temp
-            updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
-            project = project.copy(tracks = updated)
         }
     }
 
@@ -282,6 +286,9 @@ fun EditorStudioScreen() {
         if (selectedClipId != null && updatedClips.none { it.id == selectedClipId }) {
             selectedClipId = null
         }
+        if (selectedTrackId == track.id) {
+            selectedTrackId = updatedTracks.firstOrNull()?.id ?: ""
+        }
     }
 
     fun deleteSelectedClip() {
@@ -291,6 +298,7 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips)
     }
 
+    // UNIVERSAL SPLIT: Works on video, text, image, audio!
     fun splitSelectedClip() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val clipStart = selected.timelineStartMs
@@ -323,6 +331,11 @@ fun EditorStudioScreen() {
         val target = project.clips.find { it.id == clip.id } ?: return
         val newStart = (target.timelineStartMs + deltaMs).coerceAtLeast(0L)
 
+        // Prevent dragging into another clip on same track
+        if (hasCollision(target.trackId, newStart, target.durationMs, target.id)) {
+            return
+        }
+
         var newDuration = project.durationMs
         if (newStart + target.durationMs > newDuration) {
             newDuration = newStart + target.durationMs + 2000L
@@ -354,7 +367,7 @@ fun EditorStudioScreen() {
                 .background(Color(0xFF000000)),
             contentAlignment = Alignment.Center
         ) {
-            if (loadedVideoUri != null && activeClipAtPlayhead?.mediaType == MediaType.VIDEO) {
+            if (loadedVideoUri != null && activeVideoClip != null) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -382,7 +395,7 @@ fun EditorStudioScreen() {
                         )
                     } else {
                         Text(
-                            text = "Tap '+ Media' to pick video",
+                            text = "Tap a track header, then '+ Media' to add video",
                             color = Color.Gray,
                             fontSize = 11.sp
                         )
@@ -391,7 +404,7 @@ fun EditorStudioScreen() {
             }
         }
 
-        // --- MIDDLE TRANSPORT BAR: PowerDirector Style Center Controls ---
+        // --- MIDDLE TRANSPORT BAR ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -400,7 +413,6 @@ fun EditorStudioScreen() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: Exit Button
             IconButton(
                 onClick = { activity?.finish() },
                 modifier = Modifier.size(28.dp)
@@ -408,7 +420,7 @@ fun EditorStudioScreen() {
                 Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color(0xFFE57373), modifier = Modifier.size(18.dp))
             }
 
-            // Center: Live Timecode + Master Play/Pause Button!
+            // Timecode + Play/Pause Button
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val sec = playheadMs / 1000
                 val ms = (playheadMs % 1000) / 10
@@ -421,7 +433,6 @@ fun EditorStudioScreen() {
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                // ▶ / ⏸ Play/Pause Button
                 IconButton(
                     onClick = { isPlaying = !isPlaying },
                     modifier = Modifier
@@ -437,14 +448,16 @@ fun EditorStudioScreen() {
                 }
             }
 
-            // Right: Add Track Button
+            // Add Layer Button
             Button(
                 onClick = {
                     val nextNum = project.tracks.size + 1
+                    val newId = "layer_$nextNum"
                     val updated = project.tracks.toMutableList()
-                    updated.add(0, Track(name = "Layer $nextNum", zIndex = updated.size))
+                    updated.add(0, Track(id = newId, name = "Layer $nextNum", zIndex = updated.size))
                     updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
                     project = project.copy(tracks = updated)
+                    selectedTrackId = newId
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E2E2E)),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -456,7 +469,7 @@ fun EditorStudioScreen() {
             }
         }
 
-        // --- SUB-ACTION BAR: Clip Tools (Split, Move Clip, Move Lane, Delete) ---
+        // --- SUB-ACTION BAR ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -467,22 +480,22 @@ fun EditorStudioScreen() {
         ) {
             val hasSelection = selectedClipId != null
 
-            // + MEDIA
+            // + MEDIA (Loads video to the SELECTED TRACK)
             IconButton(onClick = { mediaPickerLauncher.launch("video/*") }, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.VideoLibrary, contentDescription = "Add Media", tint = Color(0xFF03DAC5), modifier = Modifier.size(18.dp))
             }
 
-            // ✂️ SPLIT
+            // ✂️ SPLIT TOOL
             IconButton(onClick = { splitSelectedClip() }, enabled = canSplit, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.ContentCut, contentDescription = "Split", tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
 
-            // ⬆ MOVE CLIP TO LANE ABOVE
+            // ⬆ MOVE CLIP UP
             IconButton(onClick = { moveSelectedClipUp() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.ArrowUpward, contentDescription = "Move Clip Up", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
 
-                   // ⬇ MOVE CLIP TO LANE BELOW
+            // ⬇ MOVE CLIP DOWN
             IconButton(onClick = { moveSelectedClipDown() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.ArrowDownward, contentDescription = "Move Clip Down", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
@@ -502,8 +515,16 @@ fun EditorStudioScreen() {
             },
             isPlaying = isPlaying,
             selectedClipId = selectedClipId,
+            selectedTrackId = selectedTrackId,
             onSelectClip = { clipId ->
                 selectedClipId = clipId
+                val clip = project.clips.find { it.id == clipId }
+                if (clip != null) {
+                    selectedTrackId = clip.trackId
+                }
+            },
+            onSelectTrack = { trackId ->
+                selectedTrackId = trackId
             },
             onDeleteTrack = { track ->
                 deleteTrack(track)
