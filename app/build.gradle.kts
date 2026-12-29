@@ -59,4 +59,7 @@ dependencies {
     implementation("androidx.media3:media3-effect:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
     implementation("androidx.media3:media3-muxer:$media3Version")
+
+    // Lightweight JSON serialization for instant project save/load
+    implementation("com.google.code.gson:gson:2.11.0")
 }
