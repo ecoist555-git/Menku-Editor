@@ -1,39 +1,23 @@
 package com.personal.menkueditor
 
-import android.Manifest
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -51,9 +35,9 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF121212)
+                    color = Color(0xFF101010)
                 ) {
-                    MainScreen()
+                    EditorStudioScreen()
                 }
             }
         }
@@ -83,213 +67,174 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MainScreen() {
-    val context = LocalContext.current
-    var statusText by remember { mutableStateOf("Ready to ingest video.") }
-    var isProcessing by remember { mutableStateOf(false) }
-    var proxyFilePath by remember { mutableStateOf<String?>(null) }
-    var isPlayingPreview by remember { mutableStateOf(false) }
-
-    // ExoPlayer for instant proxy playback test
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context).build()
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer.release()
-        }
-    }
-
-    // 1. Notification Permission Launcher
-    var hasNotificationPermission by remember {
+fun EditorStudioScreen() {
+    // 1. Initialize Sample Project with Universal Tracks
+    var project by remember {
         mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            }
+            Project(
+                name = "My First Menku Cut",
+                durationMs = 15000L, // 15 seconds
+                tracks = mutableListOf(
+                    Track(id = "track_overlay", name = "Overlay Text", zIndex = 2),
+                    Track(id = "track_pip", name = "Picture-in-Picture", zIndex = 1),
+                    Track(id = "track_main", name = "Main Video", zIndex = 0)
+                ),
+                clips = mutableListOf(
+                    // Clip on Main Video track
+                    Clip(
+                        trackId = "track_main",
+                        title = "Main Clip (0s-10s)",
+                        mediaType = MediaType.VIDEO,
+                        sourceUri = "",
+                        timelineStartMs = 0L,
+                        durationMs = 10000L
+                    ),
+                    // Clip on PIP track
+                    Clip(
+                        trackId = "track_pip",
+                        title = "Logo / Photo",
+                        mediaType = MediaType.IMAGE,
+                        sourceUri = "",
+                        timelineStartMs = 2000L,
+                        durationMs = 5000L
+                    ),
+                    // Text title on top track
+                    Clip(
+                        trackId = "track_overlay",
+                        title = "Title Text",
+                        mediaType = MediaType.TEXT,
+                        sourceUri = "",
+                        timelineStartMs = 1000L,
+                        durationMs = 4000L
+                    )
+                )
+            )
         )
     }
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        hasNotificationPermission = isGranted
-    }
+    var playheadMs by remember { mutableStateOf(2500L) }
+    var selectedClipId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    fun moveTrackUp(track: Track) {
+        val currentZ = track.zIndex
+        val higherTrack = project.tracks.find { it.zIndex == currentZ + 1 }
+        if (higherTrack != null) {
+            track.zIndex = currentZ + 1
+            higherTrack.zIndex = currentZ
+            project = project.copy(tracks = ArrayList(project.tracks))
         }
     }
 
-    // 2. BroadcastReceiver for Proxy Service events
-    DisposableEffect(context) {
-        val filter = IntentFilter().apply {
-            addAction("MENKU_PROXY_COMPLETE")
-            addAction("MENKU_PROXY_ERROR")
-        }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, intent: Intent?) {
-                isProcessing = false
-                when (intent?.action) {
-                    "MENKU_PROXY_COMPLETE" -> {
-                        val path = intent.getStringExtra("OUTPUT_PATH") ?: ""
-                        proxyFilePath = path
-                        val file = File(path)
-                        val bytes = file.length()
-                        val sizeFormatted = if (bytes >= 1024 * 1024) {
-                            String.format(Locale.US, "%.2f MB", bytes.toDouble() / (1024 * 1024))
-                        } else {
-                            String.format(Locale.US, "%.1f KB", bytes.toDouble() / 1024)
-                        }
-                        statusText = "Proxy Created! ✅\nFile: ${file.name}\nSize: $sizeFormatted (360p)"
-
-                        // Load into ExoPlayer
-                        exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-                        exoPlayer.prepare()
-                    }
-                    "MENKU_PROXY_ERROR" -> {
-                        val err = intent.getStringExtra("ERROR_MSG") ?: "Unknown error"
-                        statusText = "Error: $err ❌"
-                    }
-                }
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        } else {
-            context.registerReceiver(receiver, filter)
-        }
-        onDispose {
-            context.unregisterReceiver(receiver)
-        }
-    }
-
-    // 3. Video Picker
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            isProcessing = true
-            isPlayingPreview = false
-            statusText = "Transcoding to 360p proxy in background..."
-
-            val intent = Intent(context, ProxyService::class.java).apply {
-                data = uri
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra("INPUT_URI", uri.toString())
-                putExtra("OUTPUT_NAME", "proxy_${System.currentTimeMillis()}.mp4")
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+    fun moveTrackDown(track: Track) {
+        val currentZ = track.zIndex
+        if (currentZ > 0) {
+            val lowerTrack = project.tracks.find { it.zIndex == currentZ - 1 }
+            if (lowerTrack != null) {
+                track.zIndex = currentZ - 1
+                lowerTrack.zIndex = currentZ
+                project = project.copy(tracks = ArrayList(project.tracks))
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(
-            text = "Menku Editor",
-            color = Color.White,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold
-        )
+    Column(modifier = Modifier.fillMaxSize()) {
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Text(
-            text = "Phase 2: Ingest & Proxy Engine",
-            color = Color(0xFF03DAC5),
-            fontSize = 14.sp
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
+        // --- TOP AREA: Preview Box Placeholder ---
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(0.42f)
+                .background(Color(0xFF000000)),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "360p Proxy Transcoder",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = statusText,
-                    color = Color.LightGray,
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(16.dp))
+            val selectedClip = project.clips.find { it.id == selectedClipId }
 
-                if (isProcessing) {
-                    CircularProgressIndicator(color = Color(0xFF03DAC5))
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("HyperOS background lock active...", color = Color.Gray, fontSize = 12.sp)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "CANVAS PREVIEW (1080p Target)",
+                    color = Color.DarkGray,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                if (selectedClip != null) {
+                    Text(
+                        text = "Selected: ${selectedClip.title} (${selectedClip.mediaType})",
+                        color = Color(0xFF03DAC5),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Depth (Z): ${project.tracks.find { it.id == selectedClip.trackId }?.zIndex}",
+                        color = Color.LightGray,
+                        fontSize = 11.sp
+                    )
                 } else {
-                    Button(
-                        onClick = {
-                            videoPickerLauncher.launch("video/*")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5))
-                    ) {
-                        Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.Black)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Pick Video to Test", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-
-                    if (proxyFilePath != null) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                isPlayingPreview = !isPlayingPreview
-                                if (isPlayingPreview) exoPlayer.play() else exoPlayer.pause()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBB86FC))
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.Black)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (isPlayingPreview) "Pause Preview" else "Play 360p Proxy", color = Color.Black, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                // If proxy ready and user taps play, show player view
-                if (isPlayingPreview && proxyFilePath != null) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                player = exoPlayer
-                                useController = true
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp)
+                    Text(
+                        text = "Tap any clip below on the timeline to select it",
+                        color = Color.Gray,
+                        fontSize = 12.sp
                     )
                 }
             }
         }
+
+        // --- MIDDLE ACTION BAR: Quick Tool Buttons ---
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF1E1E1E))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "MENKU STUDIO",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Button(
+                onClick = {
+                    // Add a new track with next higher z-index!
+                    val nextZ = (project.tracks.maxOfOrNull { it.zIndex } ?: 0) + 1
+                    project.tracks.add(
+                        Track(name = "Layer $nextZ", zIndex = nextZ)
+                    )
+                    project = project.copy(tracks = ArrayList(project.tracks))
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Add Track", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // --- BOTTOM AREA: The Interactive Multi-Track Timeline ---
+        TimelineView(
+            project = project,
+            currentPlayheadMs = playheadMs,
+            onSeek = { seekTime ->
+                playheadMs = seekTime
+            },
+            selectedClipId = selectedClipId,
+            onSelectClip = { clipId ->
+                selectedClipId = clipId
+            },
+            onMoveTrackUp = { track ->
+                moveTrackUp(track)
+            },
+            onMoveTrackDown = { track ->
+                moveTrackDown(track)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(0.58f)
+        )
     }
 }
