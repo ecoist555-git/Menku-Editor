@@ -3,7 +3,10 @@ package com.personal.menkueditor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -78,7 +81,7 @@ fun TimelineView(
         // --- 2. Tracks & Ruler Workspace ---
         Row(modifier = Modifier.fillMaxSize()) {
 
-            // LEFT COLUMN: Clean Track Headers with Delete Button
+            // LEFT COLUMN: Track Headers
             Column(
                 modifier = Modifier
                     .width(135.dp)
@@ -114,6 +117,7 @@ fun TimelineView(
                         .width(totalTimelineWidthDp)
                         .verticalScroll(verticalScrollState)
                 ) {
+                    // Tap-and-Drag Instant Snap Time Ruler
                     TimeRuler(
                         durationMs = project.durationMs,
                         pixelsPerSecond = pixelsPerSecond,
@@ -190,15 +194,24 @@ fun TimeRuler(
     onSeek: (Long) -> Unit
 ) {
     val totalSeconds = (durationMs / 1000).toInt() + 1
+    val pixelsPerMs = pixelsPerSecond / 1000f
 
     Row(
         modifier = Modifier
             .height(30.dp)
             .background(Color(0xFF222222))
-            .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
-                    val seekMs = (change.position.x / (pixelsPerSecond / 1000f)).toLong()
-                    onSeek(seekMs.coerceIn(0L, durationMs))
+            // INSTANT SNAP ON TOUCH DOWN + SMOOTH SCRUBBING
+            .pointerInput(durationMs) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val initialSeekMs = (down.position.x / pixelsPerMs).toLong()
+                    onSeek(initialSeekMs.coerceIn(0L, durationMs))
+
+                    drag(down.id) { change ->
+                        change.consume()
+                        val dragSeekMs = (change.position.x / pixelsPerMs).toLong()
+                        onSeek(dragSeekMs.coerceIn(0L, durationMs))
+                    }
                 }
             }
     ) {
@@ -260,7 +273,6 @@ fun TrackLane(
                         color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(6.dp)
                     )
-                    // Auto-select on touch + live smooth drag
                     .pointerInput(clip.id) {
                         detectDragGestures(
                             onDragStart = {
@@ -286,7 +298,8 @@ fun TrackLane(
                     color = Color.White,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
