@@ -154,7 +154,6 @@ fun EditorStudioScreen() {
     var selectedTrackId by remember { mutableStateOf("layer_1") }
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
 
-    // Helper: collision detection
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
         return project.clips.any {
@@ -163,7 +162,6 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Active video clip at playhead
     val activeVideoClip = project.clips.find {
         it.mediaType == MediaType.VIDEO &&
             it.sourceUri.isNotEmpty() &&
@@ -171,19 +169,44 @@ fun EditorStudioScreen() {
             playheadMs < (it.timelineStartMs + it.durationMs)
     }
 
-    // PLAYBACK SYNC: Only plays ExoPlayer when needle is INSIDE a video clip!
+    // 1. MASTER PLAYBACK ENGINE: Video hardware clock drives timeline smoothly
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
+            var lastWallTime = System.currentTimeMillis()
             while (isPlaying && playheadMs < project.durationMs) {
-                delay(33L)
-                playheadMs = (playheadMs + 33L).coerceAtMost(project.durationMs)
+                delay(20L) // 50 FPS clock
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastWallTime
+                lastWallTime = now
+
+                val currentVideo = project.clips.find {
+                    it.mediaType == MediaType.VIDEO &&
+                        it.sourceUri.isNotEmpty() &&
+                        playheadMs >= it.timelineStartMs &&
+                        playheadMs < (it.timelineStartMs + it.durationMs)
+                }
+
+                if (currentVideo != null && exoPlayer.isPlaying) {
+                    val clipInternalPos = exoPlayer.currentPosition
+                    val targetPlayhead = currentVideo.timelineStartMs + (clipInternalPos - currentVideo.sourceStartMs)
+                    playheadMs = targetPlayhead.coerceIn(currentVideo.timelineStartMs, currentVideo.timelineStartMs + currentVideo.durationMs)
+                    if (playheadMs >= currentVideo.timelineStartMs + currentVideo.durationMs) {
+                        exoPlayer.pause()
+                    }
+                } else {
+                    playheadMs = (playheadMs + elapsed).coerceAtMost(project.durationMs)
+                }
             }
             if (playheadMs >= project.durationMs) {
                 isPlaying = false
+                exoPlayer.pause()
             }
+        } else {
+            exoPlayer.pause()
         }
     }
 
+    // 2. SCRUBBING ENGINE: Rewinds or Fast-forwards frame-by-frame when paused
     LaunchedEffect(playheadMs, isPlaying) {
         if (activeVideoClip != null) {
             if (loadedVideoUri != activeVideoClip.sourceUri) {
@@ -191,22 +214,26 @@ fun EditorStudioScreen() {
                 exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(activeVideoClip.sourceUri)))
                 exoPlayer.prepare()
             }
-            val internalTime = (playheadMs - activeVideoClip.timelineStartMs) + activeVideoClip.sourceStartMs
-            exoPlayer.seekTo(internalTime)
-            if (isPlaying && !exoPlayer.isPlaying) {
-                exoPlayer.play()
-            } else if (!isPlaying && exoPlayer.isPlaying) {
+            val targetMediaTime = (playheadMs - activeVideoClip.timelineStartMs) + activeVideoClip.sourceStartMs
+
+            if (isPlaying) {
+                if (!exoPlayer.isPlaying) {
+                    exoPlayer.seekTo(targetMediaTime)
+                    exoPlayer.play()
+                }
+            } else {
+                // User is scrubbing with finger: pause and seek exact frame
                 exoPlayer.pause()
+                exoPlayer.seekTo(targetMediaTime)
             }
         } else {
-            // Outside video range: pause playback!
             if (exoPlayer.isPlaying) {
                 exoPlayer.pause()
             }
         }
     }
 
-    // REAL MEDIA PICKER: Drops video onto the explicitly selected track!
+    // 3. RIPPLE INSERT: Drops video at playhead and pushes everything on that track forward!
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -215,25 +242,59 @@ fun EditorStudioScreen() {
                 val retriever = MediaMetadataRetriever()
                 retriever.setDataSource(context, uri)
                 val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                val realDurationMs = durationStr?.toLongOrNull() ?: 5000L
+                val insertDurationMs = durationStr?.toLongOrNull() ?: 5000L
                 retriever.release()
 
-                // Target track is the user's selected track!
                 val targetTrack = selectedTrackId
+                val insertStartMs = playheadMs
+                val insertEndMs = insertStartMs + insertDurationMs
 
+                val updatedClips = mutableListOf<Clip>()
+
+                // Ripple existing clips on the target track
+                for (c in project.clips) {
+                    if (c.trackId == targetTrack) {
+                        val clipStart = c.timelineStartMs
+                        val clipEnd = clipStart + c.durationMs
+
+                        if (clipStart >= insertStartMs) {
+                            // Fully after playhead -> push forward
+                            updatedClips.add(c.copy(timelineStartMs = clipStart + insertDurationMs))
+                        } else if (clipStart < insertStartMs && clipEnd > insertStartMs) {
+                            // Split right at playhead and push tail forward
+                            val firstDuration = insertStartMs - clipStart
+                            val secondDuration = clipEnd - insertStartMs
+                            val part1 = c.copy(durationMs = firstDuration)
+                            val part2 = c.copy(
+                                id = UUID.randomUUID().toString(),
+                                title = "${c.title} (Part 2)",
+                                timelineStartMs = insertEndMs,
+                                durationMs = secondDuration,
+                                sourceStartMs = c.sourceStartMs + firstDuration
+                            )
+                            updatedClips.add(part1)
+                            updatedClips.add(part2)
+                        } else {
+                            updatedClips.add(c)
+                        }
+                    } else {
+                        updatedClips.add(c)
+                    }
+                }
+
+                // Insert the new video clip exactly at the playhead!
                 val newClip = Clip(
                     id = UUID.randomUUID().toString(),
                     trackId = targetTrack,
                     title = "Video Clip",
                     mediaType = MediaType.VIDEO,
                     sourceUri = uri.toString(),
-                    timelineStartMs = playheadMs,
-                    durationMs = realDurationMs
+                    timelineStartMs = insertStartMs,
+                    durationMs = insertDurationMs
                 )
+                updatedClips.add(newClip)
 
-                val updatedClips = project.clips.toMutableList().apply { add(newClip) }
-                val newProjectDuration = maxOf(project.durationMs, playheadMs + realDurationMs + 2000L)
-
+                val newProjectDuration = maxOf(project.durationMs + insertDurationMs, insertEndMs + 2000L)
                 selectedClipId = newClip.id
                 project = project.copy(clips = updatedClips, durationMs = newProjectDuration)
 
@@ -246,34 +307,56 @@ fun EditorStudioScreen() {
         }
     }
 
-    // MOVE CLIP UP (with collision protection!)
+    // 4. SMART UP (Empty Lane -> Move Clip; Occupied Lane -> Swap Whole Tracks!)
     fun moveSelectedClipUp() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
         if (currentTrackIndex > 0) {
             val targetTrack = project.tracks[currentTrackIndex - 1]
-            if (!hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)) {
+            val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
+
+            if (!isOccupied) {
+                // Empty lane: move just this cut clip into lane above
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
                 project = project.copy(clips = updatedClips.toMutableList())
                 selectedTrackId = targetTrack.id
+            } else {
+                // Occupied: Swap the two whole tracks!
+                val updatedTracks = project.tracks.toMutableList()
+                val temp = updatedTracks[currentTrackIndex]
+                updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex - 1]
+                updatedTracks[currentTrackIndex - 1] = temp
+                updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+                project = project.copy(tracks = updatedTracks)
             }
         }
     }
 
-    // MOVE CLIP DOWN (with collision protection!)
+    // 5. SMART DOWN (Empty Lane -> Move Clip; Occupied Lane -> Swap Whole Tracks!)
     fun moveSelectedClipDown() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
         if (currentTrackIndex < project.tracks.size - 1 && currentTrackIndex != -1) {
             val targetTrack = project.tracks[currentTrackIndex + 1]
-            if (!hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)) {
+            val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
+
+            if (!isOccupied) {
+                // Empty lane: move just this cut clip into lane below
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
                 project = project.copy(clips = updatedClips.toMutableList())
                 selectedTrackId = targetTrack.id
+            } else {
+                // Occupied: Swap the two whole tracks!
+                val updatedTracks = project.tracks.toMutableList()
+                val temp = updatedTracks[currentTrackIndex]
+                updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex + 1]
+                updatedTracks[currentTrackIndex + 1] = temp
+                updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+                project = project.copy(tracks = updatedTracks)
             }
         }
     }
@@ -298,7 +381,6 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips)
     }
 
-    // UNIVERSAL SPLIT: Works on video, text, image, audio!
     fun splitSelectedClip() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val clipStart = selected.timelineStartMs
@@ -331,7 +413,6 @@ fun EditorStudioScreen() {
         val target = project.clips.find { it.id == clip.id } ?: return
         val newStart = (target.timelineStartMs + deltaMs).coerceAtLeast(0L)
 
-        // Prevent dragging into another clip on same track
         if (hasCollision(target.trackId, newStart, target.durationMs, target.id)) {
             return
         }
@@ -352,10 +433,6 @@ fun EditorStudioScreen() {
     val canSplit = selectedClip != null &&
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
-
-    val activeClipAtPlayhead = project.clips.find {
-        playheadMs >= it.timelineStartMs && playheadMs < (it.timelineStartMs + it.durationMs)
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
 
@@ -480,7 +557,7 @@ fun EditorStudioScreen() {
         ) {
             val hasSelection = selectedClipId != null
 
-            // + MEDIA (Loads video to the SELECTED TRACK)
+            // + MEDIA (Drops video at Playhead with Ripple!)
             IconButton(onClick = { mediaPickerLauncher.launch("video/*") }, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.VideoLibrary, contentDescription = "Add Media", tint = Color(0xFF03DAC5), modifier = Modifier.size(18.dp))
             }
@@ -490,14 +567,14 @@ fun EditorStudioScreen() {
                 Icon(Icons.Default.ContentCut, contentDescription = "Split", tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
 
-            // ⬆ MOVE CLIP UP
+            // ⬆ SMART MOVE UP (Empty space -> move clip; Occupied space -> swap tracks!)
             IconButton(onClick = { moveSelectedClipUp() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "Move Clip Up", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up / Swap Track", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
 
-            // ⬇ MOVE CLIP DOWN
+            // ⬇ SMART MOVE DOWN (Empty space -> move clip; Occupied space -> swap tracks!)
             IconButton(onClick = { moveSelectedClipDown() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = "Move Clip Down", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down / Swap Track", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
 
             // 🗑️ DELETE CLIP
@@ -506,7 +583,7 @@ fun EditorStudioScreen() {
             }
         }
 
-        // --- BOTTOM AREA: Fixed Center Playhead Timeline ---
+        // --- BOTTOM AREA: Interactive Fixed Center Timeline ---
         TimelineView(
             project = project,
             currentPlayheadMs = playheadMs,
@@ -514,6 +591,9 @@ fun EditorStudioScreen() {
                 playheadMs = seekTime
             },
             isPlaying = isPlaying,
+            onUserInteracting = {
+                isPlaying = false
+            },
             selectedClipId = selectedClipId,
             selectedTrackId = selectedTrackId,
             onSelectClip = { clipId ->
