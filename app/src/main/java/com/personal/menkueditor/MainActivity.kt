@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,6 +30,7 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
@@ -132,35 +134,72 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Bring selected clip one track higher (closer to front)
+    // TRUE LAYER SWAP (BRING FORWARD ⬆️):
+    // The track holding this clip switches places with the track above it!
     fun bringSelectedClipForward() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == selected.trackId }
 
         if (currentTrackIndex > 0) {
-            val targetTrack = project.tracks[currentTrackIndex - 1] // Index 0 is highest track
-            val updatedClips = project.clips.map {
-                if (it.id == selected.id) it.copy(trackId = targetTrack.id) else it
-            }.toMutableList()
-            project = project.copy(clips = updatedClips)
+            val updatedTracks = project.tracks.toMutableList()
+            // Swap places with track above (index - 1)
+            val temp = updatedTracks[currentTrackIndex]
+            updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex - 1]
+            updatedTracks[currentTrackIndex - 1] = temp
+
+            // Update zIndexes so top row remains highest depth
+            updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+            project = project.copy(tracks = updatedTracks)
         }
     }
 
-    // Send selected clip one track lower (further to back)
+    // TRUE LAYER SWAP (SEND BACKWARD ⬇️):
+    // The track holding this clip switches places with the track below it!
     fun sendSelectedClipBackward() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == selected.trackId }
 
         if (currentTrackIndex < project.tracks.size - 1 && currentTrackIndex != -1) {
-            val targetTrack = project.tracks[currentTrackIndex + 1] // Higher index is lower track
+            val updatedTracks = project.tracks.toMutableList()
+            // Swap places with track below (index + 1)
+            val temp = updatedTracks[currentTrackIndex]
+            updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex + 1]
+            updatedTracks[currentTrackIndex + 1] = temp
+
+            updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+            project = project.copy(tracks = updatedTracks)
+        }
+    }
+
+    // SPLIT / CUT TOOL (✂️)
+    fun splitSelectedClip() {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val clipStart = selected.timelineStartMs
+        val clipEnd = clipStart + selected.durationMs
+
+        if (playheadMs > clipStart && playheadMs < clipEnd) {
+            val firstDuration = playheadMs - clipStart
+            val secondDuration = clipEnd - playheadMs
+
+            val firstPart = selected.copy(durationMs = firstDuration)
+            val secondPart = selected.copy(
+                id = UUID.randomUUID().toString(),
+                title = "${selected.title} (Part 2)",
+                timelineStartMs = playheadMs,
+                durationMs = secondDuration,
+                sourceStartMs = selected.sourceStartMs + firstDuration
+            )
+
             val updatedClips = project.clips.map {
-                if (it.id == selected.id) it.copy(trackId = targetTrack.id) else it
+                if (it.id == selected.id) firstPart else it
             }.toMutableList()
+            updatedClips.add(secondPart)
+
+            selectedClipId = secondPart.id
             project = project.copy(clips = updatedClips)
         }
     }
 
-    // BULLETPROOF LIVE DRAG: Uses immutable copy so Compose updates on every frame!
     fun onClipMoved(clip: Clip, deltaMs: Long) {
         val target = project.clips.find { it.id == clip.id } ?: return
         val newStart = (target.timelineStartMs + deltaMs).coerceAtLeast(0L)
@@ -177,6 +216,11 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
+    val selectedClip = project.clips.find { it.id == selectedClipId }
+    val canSplit = selectedClip != null &&
+        playheadMs > selectedClip.timelineStartMs &&
+        playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
+
     Column(modifier = Modifier.fillMaxSize()) {
 
         // --- TOP AREA: Preview Box Placeholder ---
@@ -187,7 +231,6 @@ fun EditorStudioScreen() {
                 .background(Color(0xFF000000)),
             contentAlignment = Alignment.Center
         ) {
-            val selectedClip = project.clips.find { it.id == selectedClipId }
             val currentTrack = project.tracks.find { it.id == selectedClip?.trackId }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -207,13 +250,13 @@ fun EditorStudioScreen() {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Layer: ${currentTrack?.name} (Depth Z: ${currentTrack?.zIndex}) | Starts at: ${selectedClip.timelineStartMs / 1000f}s",
+                        text = "Layer: ${currentTrack?.name} (Depth Z: ${currentTrack?.zIndex}) | Starts: ${selectedClip.timelineStartMs / 1000f}s | Len: ${selectedClip.durationMs / 1000f}s",
                         color = Color.LightGray,
                         fontSize = 11.sp
                     )
                 } else {
                     Text(
-                        text = "Tap any clip on the timeline to select & layer it",
+                        text = "Tap any clip on the timeline to select, split & layer it",
                         color = Color.Gray,
                         fontSize = 12.sp
                     )
@@ -221,7 +264,7 @@ fun EditorStudioScreen() {
             }
         }
 
-        // --- MIDDLE ACTION BAR: Exit + Title + Layer Up/Down + Add Track ---
+        // --- MIDDLE ACTION BAR ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -251,10 +294,26 @@ fun EditorStudioScreen() {
                 )
             }
 
-            // Master Layer Up/Down Arrows for Selected Clip
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val hasSelection = selectedClipId != null
 
+                // ✂️ SPLIT / CUT BUTTON
+                IconButton(
+                    onClick = { splitSelectedClip() },
+                    enabled = canSplit,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ContentCut,
+                        contentDescription = "Split Clip",
+                        tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                // ⬇️ Send Layer Backward (Swaps Seat with track below)
                 IconButton(
                     onClick = { sendSelectedClipBackward() },
                     enabled = hasSelection,
@@ -262,12 +321,13 @@ fun EditorStudioScreen() {
                 ) {
                     Icon(
                         Icons.Default.ArrowDownward,
-                        contentDescription = "Send Backward",
+                        contentDescription = "Send Layer Backward",
                         tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray,
                         modifier = Modifier.size(18.dp)
                     )
                 }
 
+                // ⬆️ Bring Layer Forward (Swaps Seat with track above)
                 IconButton(
                     onClick = { bringSelectedClipForward() },
                     enabled = hasSelection,
@@ -275,7 +335,7 @@ fun EditorStudioScreen() {
                 ) {
                     Icon(
                         Icons.Default.ArrowUpward,
-                        contentDescription = "Bring Forward",
+                        contentDescription = "Bring Layer Forward",
                         tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray,
                         modifier = Modifier.size(18.dp)
                     )
