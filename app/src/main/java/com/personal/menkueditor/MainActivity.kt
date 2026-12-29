@@ -497,4 +497,15 @@ fun EditorStudioScreen() {
             onSelectClip = { clipId ->
                 selectedClipId = clipId
             },
-            onDeleteT
+            onDeleteTrack = { track ->
+                deleteTrack(track)
+            },
+            onClipMoved = { clip, deltaMs ->
+                onClipMoved(clip, deltaMs)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(0.58f)
+        )
+    }
+}
