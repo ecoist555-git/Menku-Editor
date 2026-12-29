@@ -10,8 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -32,8 +30,6 @@ fun TimelineView(
     onSeek: (Long) -> Unit,
     selectedClipId: String?,
     onSelectClip: (String?) -> Unit,
-    onMoveTrackUp: (Int) -> Unit,
-    onMoveTrackDown: (Int) -> Unit,
     onDeleteTrack: (Track) -> Unit,
     onClipMoved: (Clip, Long) -> Unit,
     modifier: Modifier = Modifier
@@ -82,7 +78,7 @@ fun TimelineView(
         // --- 2. Tracks & Ruler Workspace ---
         Row(modifier = Modifier.fillMaxSize()) {
 
-            // LEFT COLUMN: Track Headers
+            // LEFT COLUMN: Clean Track Headers (Only Delete button needed here now)
             Column(
                 modifier = Modifier
                     .width(135.dp)
@@ -99,13 +95,9 @@ fun TimelineView(
                     Text("LAYERS (Top = Front)", color = Color.Gray, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
 
-                project.tracks.forEachIndexed { index, track ->
+                project.tracks.forEach { track ->
                     TrackHeader(
                         track = track,
-                        canMoveUp = index > 0,
-                        canMoveDown = index < project.tracks.size - 1,
-                        onMoveUp = { onMoveTrackUp(index) },
-                        onMoveDown = { onMoveTrackDown(index) },
                         onDelete = { onDeleteTrack(track) }
                     )
                 }
@@ -158,10 +150,6 @@ fun TimelineView(
 @Composable
 fun TrackHeader(
     track: Track,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
     onDelete: () -> Unit
 ) {
     Row(
@@ -169,7 +157,7 @@ fun TrackHeader(
             .fillMaxWidth()
             .height(55.dp)
             .border(0.5.dp, Color(0xFF2A2A2A))
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -183,32 +171,14 @@ fun TrackHeader(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Z: ${track.zIndex}",
+                text = "Depth Z: ${track.zIndex}",
                 color = Color(0xFF03DAC5),
                 fontSize = 9.sp
             )
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (canMoveUp) {
-                IconButton(onClick = onMoveUp, modifier = Modifier.size(22.dp)) {
-                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = Color.LightGray, modifier = Modifier.size(14.dp))
-                }
-            } else {
-                Spacer(modifier = Modifier.size(22.dp))
-            }
-
-            if (canMoveDown) {
-                IconButton(onClick = onMoveDown, modifier = Modifier.size(22.dp)) {
-                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = Color.LightGray, modifier = Modifier.size(14.dp))
-                }
-            } else {
-                Spacer(modifier = Modifier.size(22.dp))
-            }
-
-            IconButton(onClick = onDelete, modifier = Modifier.size(22.dp)) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete Track", tint = Color(0xFFE57373), modifier = Modifier.size(14.dp))
-            }
+        IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
+            Icon(Icons.Default.Delete, contentDescription = "Delete Track", tint = Color(0xFFE57373), modifier = Modifier.size(15.dp))
         }
     }
 }
@@ -290,12 +260,14 @@ fun TrackLane(
                         color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(6.dp)
                     )
-                    // Slide clips horizontally across time!
+                    // Instant live drag update
                     .pointerInput(clip.id) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             val deltaMs = (dragAmount.x / pixelsPerMs).toLong()
-                            onClipMoved(clip, deltaMs)
+                            if (deltaMs != 0L) {
+                                onClipMoved(clip, deltaMs)
+                            }
                         }
                     }
                     .clickable {
