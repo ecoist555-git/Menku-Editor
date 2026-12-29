@@ -4,11 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -24,8 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -45,15 +44,19 @@ fun TimelineView(
     onClipMoved: (Clip, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pixelsPerSecond = 80f
-    val pixelsPerMs = pixelsPerSecond / 1000f
+    val pixelsPerSecondDp = 80.dp
+
+    // Accurately convert Dp to physical screen Pixels for your Redmi 15C display density
+    val density = LocalDensity.current
+    val pxPerSecond = with(density) { pixelsPerSecondDp.toPx() }
+    val pxPerMs = pxPerSecond / 1000f
 
     var isLayerPanelVisible by remember { mutableStateOf(true) }
 
     val horizontalScrollState = rememberScrollState()
     val verticalScrollState = rememberScrollState()
 
-    // Stop playback immediately when user touches/drags timeline
+    // Stop playback immediately the instant the user begins touching/scrolling
     LaunchedEffect(horizontalScrollState.isScrollInProgress) {
         if (horizontalScrollState.isScrollInProgress) {
             onUserInteracting()
@@ -123,21 +126,21 @@ fun TimelineView(
                 .fillMaxHeight()
         ) {
             val halfViewportWidth = maxWidth / 2
-            val totalTimelineWidthDp = ((project.durationMs * pixelsPerMs).coerceAtLeast(600f)).dp
+            val totalTimelineWidthDp = with(density) { ((project.durationMs * pxPerMs)).toDp().coerceAtLeast(600.dp) }
 
-            // Two-way sync: finger scrolling scrubs video
+            // Density-calibrated 1:1 scroll synchronization
             LaunchedEffect(horizontalScrollState.value, horizontalScrollState.isScrollInProgress) {
                 if (horizontalScrollState.isScrollInProgress) {
-                    val centerSeekMs = (horizontalScrollState.value / pixelsPerMs).toLong()
+                    val centerSeekMs = (horizontalScrollState.value / pxPerMs).toLong()
                     onSeek(centerSeekMs.coerceIn(0L, project.durationMs))
                 }
             }
 
-            // Playback sync: timeline glides smoothly under needle during video play
+            // Sync timeline during playback
             LaunchedEffect(currentPlayheadMs) {
                 if (!horizontalScrollState.isScrollInProgress) {
-                    val targetScroll = (currentPlayheadMs * pixelsPerMs).toInt()
-                    horizontalScrollState.scrollTo(targetScroll)
+                    val targetScrollPx = (currentPlayheadMs * pxPerMs).toInt()
+                    horizontalScrollState.scrollTo(targetScrollPx)
                 }
             }
 
@@ -146,7 +149,6 @@ fun TimelineView(
                     .fillMaxSize()
                     .horizontalScroll(horizontalScrollState)
             ) {
-                // Starting padding: at scroll=0, 0s is locked exactly at the center needle!
                 Spacer(modifier = Modifier.width(halfViewportWidth))
 
                 Column(
@@ -157,9 +159,7 @@ fun TimelineView(
                 ) {
                     TimeRuler(
                         durationMs = project.durationMs,
-                        pixelsPerSecond = pixelsPerSecond,
-                        onUserInteracting = onUserInteracting,
-                        onSeek = onSeek
+                        pixelsPerSecondDp = pixelsPerSecondDp
                     )
 
                     project.tracks.forEach { track ->
@@ -167,7 +167,7 @@ fun TimelineView(
                         TrackLane(
                             track = track,
                             clips = trackClips,
-                            pixelsPerMs = pixelsPerMs,
+                            pxPerMs = pxPerMs,
                             selectedClipId = selectedClipId,
                             onSelectClip = onSelectClip,
                             onClipMoved = onClipMoved
@@ -178,7 +178,7 @@ fun TimelineView(
                 Spacer(modifier = Modifier.width(halfViewportWidth))
             }
 
-            // Fixed Center Playhead Needle
+            // Fixed Center Needle
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -236,37 +236,19 @@ fun TrackHeader(
 @Composable
 fun TimeRuler(
     durationMs: Long,
-    pixelsPerSecond: Float,
-    onUserInteracting: () -> Unit,
-    onSeek: (Long) -> Unit
+    pixelsPerSecondDp: Dp
 ) {
     val totalSeconds = (durationMs / 1000).toInt() + 1
-    val pixelsPerMs = pixelsPerSecond / 1000f
 
     Row(
         modifier = Modifier
             .height(30.dp)
             .background(Color(0xFF1E1E1E))
-            // Touching ruler immediately halts playback and scrubs video
-            .pointerInput(durationMs) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    onUserInteracting()
-                    val initialSeekMs = (down.position.x / pixelsPerMs).toLong()
-                    onSeek(initialSeekMs.coerceIn(0L, durationMs))
-
-                    drag(down.id) { change ->
-                        change.consume()
-                        val dragSeekMs = (change.position.x / pixelsPerMs).toLong()
-                        onSeek(dragSeekMs.coerceIn(0L, durationMs))
-                    }
-                }
-            }
     ) {
         for (sec in 0..totalSeconds) {
             Box(
                 modifier = Modifier
-                    .width((pixelsPerSecond).dp)
+                    .width(pixelsPerSecondDp)
                     .fillMaxHeight()
                     .border(0.5.dp, Color(0xFF2A2A2A))
                     .padding(start = 4.dp, top = 4.dp)
@@ -285,11 +267,13 @@ fun TimeRuler(
 fun TrackLane(
     track: Track,
     clips: List<Clip>,
-    pixelsPerMs: Float,
+    pxPerMs: Float,
     selectedClipId: String?,
     onSelectClip: (String?) -> Unit,
     onClipMoved: (Clip, Long) -> Unit
 ) {
+    val density = LocalDensity.current
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -298,8 +282,8 @@ fun TrackLane(
             .background(Color(0xFF121212))
     ) {
         clips.forEach { clip ->
-            val startOffsetDp = (clip.timelineStartMs * pixelsPerMs).dp
-            val clipWidthDp = ((clip.durationMs * pixelsPerMs).coerceAtLeast(30f)).dp
+            val startOffsetDp = with(density) { (clip.timelineStartMs * pxPerMs).toDp() }
+            val clipWidthDp = with(density) { ((clip.durationMs * pxPerMs)).toDp().coerceAtLeast(30.dp) }
             val isSelected = clip.id == selectedClipId
 
             val clipColor = when (clip.mediaType) {
@@ -331,7 +315,7 @@ fun TrackLane(
                             onDragStart = { onSelectClip(clip.id) },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                val deltaMs = (dragAmount.x / pixelsPerMs).toLong()
+                                val deltaMs = (dragAmount.x / pxPerMs).toLong()
                                 if (deltaMs != 0L) {
                                     onClipMoved(clip, deltaMs)
                                 }
