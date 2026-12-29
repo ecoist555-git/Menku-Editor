@@ -132,42 +132,49 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Move Selected Clip UP (Front / Higher Track)
+    // Bring selected clip one track higher (closer to front)
     fun bringSelectedClipForward() {
-        val clip = project.clips.find { it.id == selectedClipId } ?: return
-        val sortedTracks = project.tracks.sortedBy { it.zIndex }
-        val currentTrackIndex = sortedTracks.indexOfFirst { it.id == clip.trackId }
-
-        if (currentTrackIndex < sortedTracks.size - 1) {
-            val targetTrack = sortedTracks[currentTrackIndex + 1]
-            clip.trackId = targetTrack.id
-            project = project.copy(clips = ArrayList(project.clips))
-        }
-    }
-
-    // Move Selected Clip DOWN (Back / Lower Track)
-    fun sendSelectedClipBackward() {
-        val clip = project.clips.find { it.id == selectedClipId } ?: return
-        val sortedTracks = project.tracks.sortedBy { it.zIndex }
-        val currentTrackIndex = sortedTracks.indexOfFirst { it.id == clip.trackId }
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val currentTrackIndex = project.tracks.indexOfFirst { it.id == selected.trackId }
 
         if (currentTrackIndex > 0) {
-            val targetTrack = sortedTracks[currentTrackIndex - 1]
-            clip.trackId = targetTrack.id
-            project = project.copy(clips = ArrayList(project.clips))
+            val targetTrack = project.tracks[currentTrackIndex - 1] // Index 0 is highest track
+            val updatedClips = project.clips.map {
+                if (it.id == selected.id) it.copy(trackId = targetTrack.id) else it
+            }.toMutableList()
+            project = project.copy(clips = updatedClips)
         }
     }
 
-    // Live smooth dragging with instant UI redraw
-    fun onClipMoved(clip: Clip, deltaMs: Long) {
-        val targetClip = project.clips.find { it.id == clip.id } ?: return
-        val newStart = (targetClip.timelineStartMs + deltaMs).coerceAtLeast(0L)
-        targetClip.timelineStartMs = newStart
+    // Send selected clip one track lower (further to back)
+    fun sendSelectedClipBackward() {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val currentTrackIndex = project.tracks.indexOfFirst { it.id == selected.trackId }
 
-        if (newStart + targetClip.durationMs > project.durationMs) {
-            project.durationMs = newStart + targetClip.durationMs + 2000L
+        if (currentTrackIndex < project.tracks.size - 1 && currentTrackIndex != -1) {
+            val targetTrack = project.tracks[currentTrackIndex + 1] // Higher index is lower track
+            val updatedClips = project.clips.map {
+                if (it.id == selected.id) it.copy(trackId = targetTrack.id) else it
+            }.toMutableList()
+            project = project.copy(clips = updatedClips)
         }
-        project = project.copy(clips = ArrayList(project.clips), durationMs = project.durationMs)
+    }
+
+    // BULLETPROOF LIVE DRAG: Uses immutable copy so Compose updates on every frame!
+    fun onClipMoved(clip: Clip, deltaMs: Long) {
+        val target = project.clips.find { it.id == clip.id } ?: return
+        val newStart = (target.timelineStartMs + deltaMs).coerceAtLeast(0L)
+
+        var newDuration = project.durationMs
+        if (newStart + target.durationMs > newDuration) {
+            newDuration = newStart + target.durationMs + 2000L
+        }
+
+        val updatedClips = project.clips.map {
+            if (it.id == target.id) it.copy(timelineStartMs = newStart) else it
+        }.toMutableList()
+
+        project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -200,7 +207,7 @@ fun EditorStudioScreen() {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Active Layer: ${currentTrack?.name} (Depth Z: ${currentTrack?.zIndex})",
+                        text = "Layer: ${currentTrack?.name} (Depth Z: ${currentTrack?.zIndex}) | Starts at: ${selectedClip.timelineStartMs / 1000f}s",
                         color = Color.LightGray,
                         fontSize = 11.sp
                     )
@@ -244,7 +251,7 @@ fun EditorStudioScreen() {
                 )
             }
 
-            // Master Up/Down Layer Controls for Selected Clip
+            // Master Layer Up/Down Arrows for Selected Clip
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val hasSelection = selectedClipId != null
 
