@@ -13,11 +13,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -155,8 +152,9 @@ fun EditorStudioScreen() {
 
     var pendingTrackSwap by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showLogsDialog by remember { mutableStateOf(false) }
-    var showTransformSheet by remember { mutableStateOf(false) }
+    var showTransformTray by remember { mutableStateOf(false) }
     var isSnappingEnabled by remember { mutableStateOf(true) }
+    var exportStatusMessage by remember { mutableStateOf("") }
 
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
@@ -254,7 +252,7 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Ripple Insert Engine
+    // Ripple Insert
     fun insertClipWithRipple(newClip: Clip) {
         val targetTrack = newClip.trackId
         val insertStartMs = newClip.timelineStartMs
@@ -510,7 +508,6 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
-    // LIVE GIZMO TRANSFORM UPDATER
     fun onUpdateTransform(deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val t = selected.transform
@@ -518,7 +515,6 @@ fun EditorStudioScreen() {
         var newX = t.x + deltaX
         var newY = t.y + deltaY
 
-        // Magnet Snapping to dead-center (0,0)
         if (isSnappingEnabled) {
             if (kotlin.math.abs(newX) < 12f) newX = 0f
             if (kotlin.math.abs(newY) < 12f) newY = 0f
@@ -530,6 +526,26 @@ fun EditorStudioScreen() {
         val updated = project.clips.map {
             if (it.id == selected.id) {
                 it.copy(transform = ClipTransform(newX, newY, newScale, newRot, t.opacity))
+            } else it
+        }
+        project = project.copy(clips = updated.toMutableList())
+    }
+
+    fun onSetExactTransform(x: Float?, y: Float?, scale: Float?, rot: Float?) {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val t = selected.transform
+
+        val updated = project.clips.map {
+            if (it.id == selected.id) {
+                it.copy(
+                    transform = ClipTransform(
+                        x = x ?: t.x,
+                        y = y ?: t.y,
+                        scale = scale ?: t.scale,
+                        rotation = rot ?: t.rotation,
+                        opacity = t.opacity
+                    )
+                )
             } else it
         }
         project = project.copy(clips = updated.toMutableList())
@@ -577,16 +593,19 @@ fun EditorStudioScreen() {
         )
     }
 
-    // IN-APP LOG VIEWER (Reads Live RAM buffer directly!)
+    // IN-APP LOG VIEWER DIALOG
     if (showLogsDialog) {
         AlertDialog(
-            onDismissRequest = { showLogsDialog = false },
+            onDismissRequest = {
+                showLogsDialog = false
+                exportStatusMessage = ""
+            },
             title = { Text("Session Activity Log", fontWeight = FontWeight.Bold, color = Color(0xFF03DAC5)) },
             text = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp)
+                        .height(280.dp)
                         .verticalScroll(rememberScrollState())
                         .background(Color(0xFF121212), RoundedCornerShape(8.dp))
                         .padding(8.dp)
@@ -594,100 +613,33 @@ fun EditorStudioScreen() {
                     Text(
                         text = AppLogger.getLiveLog(),
                         color = Color.LightGray,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLogsDialog = false }) {
-                    Text("Close", color = Color(0xFF03DAC5))
-                }
-            },
-            containerColor = Color(0xFF1E1E1E),
-            shape = RoundedCornerShape(12.dp)
-        )
-    }
-
-    // TRANSFORM SLIDERS DRAWER SHEET
-    if (showTransformSheet && selectedClip != null) {
-        val t = selectedClip.transform
-        AlertDialog(
-            onDismissRequest = { showTransformSheet = false },
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Transform Controls", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
-                    IconButton(onClick = { showTransformSheet = false }, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.Gray)
+                    if (exportStatusMessage.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(exportStatusMessage, color = Color(0xFF03DAC5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    // Position X Slider
-                    Text("Position X: ${t.x.toInt()}px", color = Color.LightGray, fontSize = 11.sp)
-                    Slider(
-                        value = t.x,
-                        onValueChange = { onUpdateTransform(it - t.x, 0f, 0f, 0f) },
-                        valueRange = -300f..300f,
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFF03DAC5), activeTrackColor = Color(0xFF03DAC5))
-                    )
-
-                    // Position Y Slider
-                    Text("Position Y: ${t.y.toInt()}px", color = Color.LightGray, fontSize = 11.sp)
-                    Slider(
-                        value = t.y,
-                        onValueChange = { onUpdateTransform(0f, it - t.y, 0f, 0f) },
-                        valueRange = -300f..300f,
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFF03DAC5), activeTrackColor = Color(0xFF03DAC5))
-                    )
-
-                    // Scale Slider
-                    Text("Scale: String.format('%.2f', ${t.scale})x", color = Color.LightGray, fontSize = 11.sp)
-                    Slider(
-                        value = t.scale,
-                        onValueChange = { onUpdateTransform(0f, 0f, it - t.scale, 0f) },
-                        valueRange = 0.2f..3.0f,
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFFFFB74D), activeTrackColor = Color(0xFFFFB74D))
-                    )
-
-                    // Rotation Slider
-                    Text("Rotation: ${t.rotation.toInt()}°", color = Color.LightGray, fontSize = 11.sp)
-                    Slider(
-                        value = t.rotation,
-                        onValueChange = { onUpdateTransform(0f, 0f, 0f, it - t.rotation) },
-                        valueRange = 0f..360f,
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFFB388FF), activeTrackColor = Color(0xFFB388FF))
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Magnet Snapping Switch
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            confirmButton = {
+                Row {
+                    Button(
+                        onClick = {
+                            exportStatusMessage = AppLogger.exportLogsToPublicFolder(context)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E2E2E)),
+                        shape = RoundedCornerShape(6.dp)
                     ) {
-                        Text("Center Magnet Snapping", color = Color.White, fontSize = 12.sp)
-                        Switch(
-                            checked = isSnappingEnabled,
-                            onCheckedChange = { isSnappingEnabled = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF03DAC5))
-                        )
+                        Text("Export to /logs/", color = Color(0xFF03DAC5), fontSize = 11.sp)
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showTransformSheet = false }) {
-                    Text("Done", color = Color(0xFF03DAC5), fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    TextButton(onClick = {
+                        showLogsDialog = false
+                        exportStatusMessage = ""
+                    }) {
+                        Text("Close", color = Color.Gray)
+                    }
                 }
             },
             containerColor = Color(0xFF1E1E1E),
@@ -698,7 +650,7 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas + Live Transform Gizmo
+        // 1. 16:9 Canvas + Live Transform Gizmo (Top ~42%)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             activeVideoClip = activeVideoClip,
@@ -734,55 +686,72 @@ fun EditorStudioScreen() {
             }
         )
 
-        // 3. Interactive Fixed Center Timeline
-        TimelineView(
-            project = project,
-            currentPlayheadMs = playheadMs,
-            onSeek = { seekTime ->
-                playheadMs = seekTime
-            },
-            isPlaying = isPlaying,
-            onUserInteracting = {
-                if (isPlaying) {
-                    isPlaying = false
-                    AppLogger.log("USER", "Paused playback via timeline touch")
-                }
-            },
-            selectedClipId = selectedClipId,
-            selectedTrackId = selectedTrackId,
-            onSelectClip = { clipId ->
-                selectedClipId = clipId
-                val clip = project.clips.find { it.id == clipId }
-                if (clip != null) {
-                    selectedTrackId = clip.trackId
-                    AppLogger.log("SELECTION", "Selected clip: '${clip.title}' on ${clip.trackId}")
-                }
-            },
-            onSelectTrack = { trackId ->
-                selectedTrackId = trackId
-                AppLogger.log("SELECTION", "Active target layer set to: $trackId")
-            },
-            onDeleteTrack = { track ->
-                deleteTrack(track)
-            },
-            onClipMoved = { clip, deltaMs ->
-                onClipMoved(clip, deltaMs)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.58f)
-        )
+        // 3. Middle Area: Shows Docked TransformTray when active, or TimelineView normally!
+        if (showTransformTray && selectedClip != null) {
+            TransformTray(
+                selectedClip = selectedClip,
+                isSnappingEnabled = isSnappingEnabled,
+                onToggleSnapping = { isSnappingEnabled = it },
+                onUpdateTransform = { dx, dy, ds, dr -> onUpdateTransform(dx, dy, ds, dr) },
+                onSetExactTransform = { x, y, s, r -> onSetExactTransform(x, y, s, r) },
+                onClose = { showTransformTray = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.58f)
+            )
+        } else {
+            TimelineView(
+                project = project,
+                currentPlayheadMs = playheadMs,
+                onSeek = { seekTime ->
+                    playheadMs = seekTime
+                },
+                isPlaying = isPlaying,
+                onUserInteracting = {
+                    if (isPlaying) {
+                        isPlaying = false
+                        AppLogger.log("USER", "Paused playback via timeline touch")
+                    }
+                },
+                selectedClipId = selectedClipId,
+                selectedTrackId = selectedTrackId,
+                onSelectClip = { clipId ->
+                    selectedClipId = clipId
+                    val clip = project.clips.find { it.id == clipId }
+                    if (clip != null) {
+                        selectedTrackId = clip.trackId
+                        AppLogger.log("SELECTION", "Selected clip: '${clip.title}' on ${clip.trackId}")
+                    }
+                },
+                onSelectTrack = { trackId ->
+                    selectedTrackId = trackId
+                    AppLogger.log("SELECTION", "Active target layer set to: $trackId")
+                },
+                onDeleteTrack = { track ->
+                    deleteTrack(track)
+                },
+                onClipMoved = { clip, deltaMs ->
+                    onClipMoved(clip, deltaMs)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.58f)
+            )
+        }
 
         // 4. Action Bar Docked at the Very Bottom
         StudioActionBar(
             hasSelection = selectedClipId != null,
             canSplit = canSplit,
-            onDeselect = { selectedClipId = null },
+            onDeselect = {
+                selectedClipId = null
+                showTransformTray = false
+            },
             onPickVideo = { videoPickerLauncher.launch("video/*") },
             onPickImage = { imagePickerLauncher.launch("image/*") },
             onAddText = { addTextClip() },
             onSplit = { splitSelectedClip() },
-            onTransform = { showTransformSheet = true },
+            onTransform = { showTransformTray = !showTransformTray },
             onReplace = {
                 val selected = project.clips.find { it.id == selectedClipId }
                 if (selected?.mediaType == MediaType.VIDEO) {
@@ -794,7 +763,10 @@ fun EditorStudioScreen() {
             onMoveUp = { moveSelectedClipUp() },
             onMoveDown = { moveSelectedClipDown() },
             onDuplicate = { duplicateSelectedClip() },
-            onDeleteClip = { deleteSelectedClip() },
+            onDeleteClip = {
+                deleteSelectedClip()
+                showTransformTray = false
+            },
             onViewLogs = { showLogsDialog = true }
         )
     }
