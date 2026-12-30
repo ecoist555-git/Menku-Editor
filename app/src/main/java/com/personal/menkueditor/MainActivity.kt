@@ -4,7 +4,6 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
-import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -12,26 +11,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -114,7 +101,6 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Top-to-Bottom order: Layer 1 is on top!
     var project by remember {
         mutableStateOf(
             Project(
@@ -161,7 +147,6 @@ fun EditorStudioScreen() {
     var selectedTrackId by remember { mutableStateOf("layer_1") }
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
 
-    // Safeguard dialog state: holds indices of tracks to swap
     var pendingTrackSwap by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
@@ -179,7 +164,7 @@ fun EditorStudioScreen() {
             playheadMs < (it.timelineStartMs + it.durationMs)
     }
 
-    // 1. LIVE PLAYBACK ENGINE
+    // Playback Clock
     LaunchedEffect(isPlaying) {
         if (!isPlaying) {
             exoPlayer.pause()
@@ -239,7 +224,7 @@ fun EditorStudioScreen() {
         }
     }
 
-    // 2. LIVE SCRUBBING ENGINE
+    // Scrubbing Clock
     LaunchedEffect(playheadMs) {
         if (!isPlaying) {
             if (activeVideoClip != null) {
@@ -261,7 +246,7 @@ fun EditorStudioScreen() {
         }
     }
 
-    // 3. RIPPLE INSERT AT PLAYHEAD
+    // Media Picker Launcher
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -334,7 +319,6 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Executes track swap after confirmation
     fun executeTrackSwap(fromIdx: Int, toIdx: Int) {
         val updatedTracks = project.tracks.toMutableList()
         val temp = updatedTracks[fromIdx]
@@ -342,10 +326,9 @@ fun EditorStudioScreen() {
         updatedTracks[toIdx] = temp
         updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
         project = project.copy(tracks = updatedTracks)
-        AppLogger.log("LAYER", "Confirmed swap of entire track '${temp.name}' with '${updatedTracks[fromIdx].name}'")
+        AppLogger.log("LAYER", "Confirmed swap of track '${temp.name}' with '${updatedTracks[fromIdx].name}'")
     }
 
-    // 4. SMART UP WITH CONFIRMATION SAFEGUARD
     fun moveSelectedClipUp() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
@@ -354,21 +337,18 @@ fun EditorStudioScreen() {
             val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
 
             if (!isOccupied) {
-                // Instant move for cut clip!
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
                 project = project.copy(clips = updatedClips.toMutableList())
                 selectedTrackId = targetTrack.id
-                AppLogger.log("LAYER", "Clip '${clip.title}' moved up to empty lane: ${targetTrack.name}")
+                AppLogger.log("LAYER", "Clip '${clip.title}' moved up to: ${targetTrack.name}")
             } else {
-                // Trigger Safeguard Dialog before swapping whole tracks!
                 pendingTrackSwap = Pair(currentTrackIndex, currentTrackIndex - 1)
             }
         }
     }
 
-    // 5. SMART DOWN WITH CONFIRMATION SAFEGUARD
     fun moveSelectedClipDown() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
@@ -377,15 +357,13 @@ fun EditorStudioScreen() {
             val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
 
             if (!isOccupied) {
-                // Instant move for cut clip!
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
                 project = project.copy(clips = updatedClips.toMutableList())
                 selectedTrackId = targetTrack.id
-                AppLogger.log("LAYER", "Clip '${clip.title}' moved down to empty lane: ${targetTrack.name}")
+                AppLogger.log("LAYER", "Clip '${clip.title}' moved down to: ${targetTrack.name}")
             } else {
-                // Trigger Safeguard Dialog before swapping whole tracks!
                 pendingTrackSwap = Pair(currentTrackIndex, currentTrackIndex + 1)
             }
         }
@@ -469,7 +447,7 @@ fun EditorStudioScreen() {
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
 
-    // TRACK-SWAP SAFEGUARD DIALOG
+    // SAFEGUARD DIALOG
     if (pendingTrackSwap != null) {
         val (fromIdx, toIdx) = pendingTrackSwap!!
         val fromName = project.tracks.getOrNull(fromIdx)?.name ?: "Track"
@@ -480,7 +458,7 @@ fun EditorStudioScreen() {
             title = { Text("Swap Whole Tracks?", fontWeight = FontWeight.Bold, color = Color.White) },
             text = {
                 Text(
-                    "The target lane is occupied at this timestamp. Do you want to swap the depth order of '$fromName' and '$toName'?",
+                    "The target lane is occupied at this timestamp. Do you want to swap the order of '$fromName' and '$toName'?",
                     color = Color.LightGray,
                     fontSize = 13.sp
                 )
@@ -506,188 +484,56 @@ fun EditorStudioScreen() {
         )
     }
 
+    // --- REFACTORED CLEAN COMPOSABLE HIERARCHY ---
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // --- TOP AREA: 16:9 Letterboxed Canvas Preview ---
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.44f)
-                .background(Color(0xFF000000)),
-            contentAlignment = Alignment.Center
-        ) {
-            val containerWidth = maxWidth
-            val containerHeight = maxHeight
-            val targetRatio = 16f / 9f
-            val containerRatio = containerWidth / containerHeight
+        // 1. Modular Preview Canvas (~44% height)
+        PreviewCanvas(
+            exoPlayer = exoPlayer,
+            activeVideoClip = activeVideoClip,
+            selectedClip = selectedClip,
+            modifier = Modifier.weight(0.44f)
+        )
 
-            val (canvasWidth, canvasHeight) = if (containerRatio > targetRatio) {
-                Pair(containerHeight * targetRatio, containerHeight)
-            } else {
-                Pair(containerWidth, containerWidth / targetRatio)
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(canvasWidth, canvasHeight)
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            exoPlayer.setVideoTextureView(this)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                if (activeVideoClip == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "CANVAS PREVIEW (16:9)",
-                                color = Color.DarkGray,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            if (selectedClip != null) {
-                                Text(
-                                    text = "${selectedClip.title} (${selectedClip.mediaType})",
-                                    color = Color(0xFF03DAC5),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            } else {
-                                Text(
-                                    text = "Tap a track, then '+ Media' to add video",
-                                    color = Color.Gray,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    }
+        // 2. Modular Transport Bar
+        StudioTransportBar(
+            playheadMs = playheadMs,
+            isPlaying = isPlaying,
+            onTogglePlay = {
+                if (playheadMs >= project.durationMs) {
+                    playheadMs = 0L
                 }
+                isPlaying = !isPlaying
+                AppLogger.log("PLAYBACK", if (isPlaying) "Playing from ${playheadMs}ms" else "Paused at ${playheadMs}ms")
+            },
+            onAddTrack = {
+                val nextNum = project.tracks.size + 1
+                val newId = "layer_$nextNum"
+                val updated = project.tracks.toMutableList()
+                updated.add(Track(id = newId, name = "Layer $nextNum", zIndex = 0))
+                updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
+                project = project.copy(tracks = updated)
+                selectedTrackId = newId
+                AppLogger.log("TRACK", "Added Layer $nextNum")
+            },
+            onExit = {
+                AppLogger.log("APP", "User tapped Exit Studio")
+                activity?.finish()
             }
-        }
+        )
 
-        // --- MIDDLE TRANSPORT BAR ---
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF1E1E1E))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(
-                onClick = {
-                    AppLogger.log("APP", "User tapped Exit Studio")
-                    activity?.finish()
-                },
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color(0xFFE57373), modifier = Modifier.size(18.dp))
-            }
+        // 3. Modular Action Bar
+        StudioActionBar(
+            hasSelection = selectedClipId != null,
+            canSplit = canSplit,
+            onPickMedia = { mediaPickerLauncher.launch("video/*") },
+            onSplit = { splitSelectedClip() },
+            onMoveUp = { moveSelectedClipUp() },
+            onMoveDown = { moveSelectedClipDown() },
+            onDeleteClip = { deleteSelectedClip() }
+        )
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val sec = playheadMs / 1000
-                val ms = (playheadMs % 1000) / 10
-                Text(
-                    text = String.format(Locale.US, "%02d:%02d.%02d", sec / 60, sec % 60, ms),
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                IconButton(
-                    onClick = {
-                        if (playheadMs >= project.durationMs) {
-                            playheadMs = 0L
-                        }
-                        isPlaying = !isPlaying
-                        AppLogger.log("PLAYBACK", if (isPlaying) "Playing from ${playheadMs}ms" else "Paused at ${playheadMs}ms")
-                    },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(Color(0xFF03DAC5), RoundedCornerShape(18.dp))
-                ) {
-                    Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play/Pause",
-                        tint = Color.Black,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            Button(
-                onClick = {
-                    val nextNum = project.tracks.size + 1
-                    val newId = "layer_$nextNum"
-                    val updated = project.tracks.toMutableList()
-                    updated.add(Track(id = newId, name = "Layer $nextNum", zIndex = 0))
-                    updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
-                    project = project.copy(tracks = updated)
-                    selectedTrackId = newId
-                    AppLogger.log("TRACK", "Added Layer $nextNum")
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E2E2E)),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                shape = RoundedCornerShape(6.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFF03DAC5), modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(2.dp))
-                Text("Layer", color = Color.White, fontSize = 11.sp)
-            }
-        }
-
-        // --- SUB-ACTION BAR ---
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF181818))
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            val hasSelection = selectedClipId != null
-
-            // + MEDIA
-            IconButton(onClick = { mediaPickerLauncher.launch("video/*") }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.VideoLibrary, contentDescription = "Add Media", tint = Color(0xFF03DAC5), modifier = Modifier.size(18.dp))
-            }
-
-            // ✂️ SPLIT TOOL
-            IconButton(onClick = { splitSelectedClip() }, enabled = canSplit, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ContentCut, contentDescription = "Split", tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray, modifier = Modifier.size(18.dp))
-            }
-
-            // ⬆ MOVE UP
-            IconButton(onClick = { moveSelectedClipUp() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up / Swap Track", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
-            }
-
-            // ⬇ MOVE DOWN
-            IconButton(onClick = { moveSelectedClipDown() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down / Swap Track", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
-            }
-
-            // 🗑️ DELETE CLIP
-            IconButton(onClick = { deleteSelectedClip() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete Clip", tint = if (hasSelection) Color(0xFFE57373) else Color.DarkGray, modifier = Modifier.size(18.dp))
-            }
-        }
-
-        // --- BOTTOM AREA: Interactive Fixed Center Timeline ---
+        // 4. Modular Interactive Timeline
         TimelineView(
             project = project,
             currentPlayheadMs = playheadMs,
