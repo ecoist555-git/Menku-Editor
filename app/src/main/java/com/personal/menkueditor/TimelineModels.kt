@@ -11,33 +11,18 @@ enum class MediaType {
 
 enum class EasingCurve {
     LINEAR,
-    EASE_IN,
-    EASE_OUT,
-    EASE_IN_OUT,
-    CUBIC_BEZIER
+    EASE_IN_OUT
 }
 
-data class BezierControlPoints(
-    val p1x: Float = 0.42f,
-    val p1y: Float = 0.0f,
-    val p2x: Float = 0.58f,
-    val p2y: Float = 1.0f
-)
-
-enum class AnimProperty {
-    POSITION_X,
-    POSITION_Y,
-    SCALE,
-    ROTATION,
-    OPACITY
-}
-
-data class Keyframe(
+// Stores animation state at an exact point in time
+data class TransformKeyframe(
     val id: String = UUID.randomUUID().toString(),
-    var timeMs: Long,
-    var value: Float,
-    var easing: EasingCurve = EasingCurve.EASE_IN_OUT,
-    var controlPoints: BezierControlPoints = BezierControlPoints()
+    var timeOffsetMs: Long, // Milliseconds from the start of the clip!
+    var x: Float,
+    var y: Float,
+    var scale: Float,
+    var rotation: Float,
+    var easing: EasingCurve = EasingCurve.EASE_IN_OUT
 )
 
 data class DropShadow(
@@ -68,18 +53,15 @@ data class Clip(
     var timelineStartMs: Long,
     var durationMs: Long,
 
-    // Trimming in-points (for cutting 1-hour files down to 10 seconds!)
     var sourceStartMs: Long = 0L,
 
-    // Transform & Keyframes
+    // Base Transform & Keyframe Animation Track
     var transform: ClipTransform = ClipTransform(),
-    var keyframes: MutableList<Keyframe> = mutableListOf(),
+    var keyframes: MutableList<TransformKeyframe> = mutableListOf(),
     var dropShadow: DropShadow = DropShadow(),
 
-    // Compound Transition Options
     var applyTransitionToLayersBelow: Boolean = false,
 
-    // Text specific payload
     var textContent: String = "",
     var textColorHex: String = "#FFFFFF",
     var textSizeSp: Float = 24f
@@ -88,7 +70,7 @@ data class Clip(
 data class Track(
     val id: String = UUID.randomUUID().toString(),
     var name: String,
-    var zIndex: Int, // Controls visual stacking order: higher zIndex draws in front!
+    var zIndex: Int,
     var isMuted: Boolean = false,
     var isLocked: Boolean = false
 )
@@ -97,8 +79,7 @@ data class VirtualCamera(
     var x: Float = 0f,
     var y: Float = 0f,
     var zoom: Float = 1.0f,
-    var rotation: Float = 0f,
-    var keyframes: MutableList<Keyframe> = mutableListOf()
+    var rotation: Float = 0f
 )
 
 data class Project(
@@ -107,7 +88,7 @@ data class Project(
     var width: Int = 1920,
     var height: Int = 1080,
     var fps: Int = 30,
-    var durationMs: Long = 10000L, // Default 10 seconds
+    var durationMs: Long = 15000L,
     var camera: VirtualCamera = VirtualCamera(),
     var tracks: MutableList<Track> = mutableListOf(),
     var clips: MutableList<Clip> = mutableListOf()
