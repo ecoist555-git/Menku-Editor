@@ -48,7 +48,7 @@ fun TimelineView(
     onClipMoved: (Clip, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Zoom control state: 40dp (zoomed out) to 160dp (zoomed in) per second
+    // Zoom control state: allows shrinking down to 10% (0.1f) for long 20-min timelines!
     var zoomFactor by remember { mutableFloatStateOf(1.0f) }
     val basePixelsPerSecondDp = 80.dp
     val pixelsPerSecondDp = basePixelsPerSecondDp * zoomFactor
@@ -75,7 +75,7 @@ fun TimelineView(
             .fillMaxWidth()
             .background(Color(0xFF141414))
     ) {
-        // --- 1. Transport Bar: Timecode + Zoom Controls ---
+        // --- Transport Header: Timecode + Zoom Controls ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -94,10 +94,10 @@ fun TimelineView(
                 fontWeight = FontWeight.Bold
             )
 
-            // Zoom In / Out Buttons
+            // Zoom In / Out Buttons (now zooms down to 10%!)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { zoomFactor = (zoomFactor - 0.25f).coerceAtLeast(0.5f) },
+                    onClick = { zoomFactor = (zoomFactor - 0.2f).coerceAtLeast(0.1f) },
                     modifier = Modifier.size(24.dp)
                 ) {
                     Icon(Icons.Default.Remove, contentDescription = "Zoom Out", tint = Color.LightGray, modifier = Modifier.size(16.dp))
@@ -109,7 +109,7 @@ fun TimelineView(
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
                 IconButton(
-                    onClick = { zoomFactor = (zoomFactor + 0.25f).coerceAtMost(2.5f) },
+                    onClick = { zoomFactor = (zoomFactor + 0.2f).coerceAtMost(3.0f) },
                     modifier = Modifier.size(24.dp)
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Zoom In", tint = Color.LightGray, modifier = Modifier.size(16.dp))
@@ -119,10 +119,9 @@ fun TimelineView(
 
         Divider(color = Color(0xFF222222), thickness = 1.dp)
 
-        // --- 2. Workspace: Collapsible Side Headers + Fixed Center Scrollable Tracks ---
         Row(modifier = Modifier.fillMaxSize()) {
 
-            // LEFT COLUMN: Layer Headers (Collapsible with ◀ / ▶)
+            // LEFT COLUMN: Layer Headers
             AnimatedVisibility(visible = isLayerPanelVisible) {
                 Column(
                     modifier = Modifier
@@ -149,7 +148,6 @@ fun TimelineView(
                         }
                     }
 
-                    // Visual Deck Accordion Header
                     DeckAccordionHeader(
                         title = "VISUAL DECK",
                         isExpanded = isVisualDeckExpanded,
@@ -157,7 +155,6 @@ fun TimelineView(
                     )
 
                     if (isVisualDeckExpanded) {
-                        // Display ordered Top to Bottom (Layer 1 -> Layer N)
                         project.tracks.forEach { track ->
                             TrackHeader(
                                 track = track,
@@ -168,7 +165,6 @@ fun TimelineView(
                         }
                     }
 
-                    // Audio Deck Accordion Header
                     DeckAccordionHeader(
                         title = "AUDIO DECK",
                         isExpanded = isAudioDeckExpanded,
@@ -203,11 +199,17 @@ fun TimelineView(
                 }
             }
 
-            // RIGHT COLUMN: Fixed-Center Scrollable Timeline
+            // RIGHT COLUMN: Timeline Canvas (Tap empty space to deselect anywhere!)
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            // Touch empty timeline space = Deselect clip!
+                            onSelectClip(null)
+                        }
+                    }
             ) {
                 val halfViewportWidth = maxWidth / 2
                 val totalTimelineWidthDp = with(density) { ((project.durationMs * pxPerMs)).toDp().coerceAtLeast(600.dp) }
@@ -244,7 +246,6 @@ fun TimelineView(
                             pixelsPerSecondDp = pixelsPerSecondDp
                         )
 
-                        // Visual Deck Spacer matching header height
                         Spacer(modifier = Modifier.height(24.dp))
 
                         if (isVisualDeckExpanded) {
@@ -260,7 +261,6 @@ fun TimelineView(
                                 )
                             }
                         } else {
-                            // Collapsed single summary strip
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -273,7 +273,6 @@ fun TimelineView(
                             }
                         }
 
-                        // Audio Deck Spacer
                         Spacer(modifier = Modifier.height(24.dp))
 
                         if (isAudioDeckExpanded) {
@@ -305,7 +304,6 @@ fun TimelineView(
                     Spacer(modifier = Modifier.width(halfViewportWidth))
                 }
 
-                // Fixed Center Needle
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -434,6 +432,10 @@ fun TrackLane(
             .height(55.dp)
             .border(0.5.dp, Color(0xFF242424))
             .background(Color(0xFF121212))
+            .clickable {
+                // Clicking an empty part of a track deselects any active clip!
+                onSelectClip(null)
+            }
     ) {
         clips.forEach { clip ->
             val startOffsetDp = with(density) { (clip.timelineStartMs * pxPerMs).toDp() }
@@ -464,7 +466,6 @@ fun TrackLane(
                             onSelectClip(if (isSelected) null else clip.id)
                         }
                     }
-                    // LONG-PRESS TO DRAG: Prevents accidental movement while scrolling!
                     .pointerInput(clip.id) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { onSelectClip(clip.id) },
