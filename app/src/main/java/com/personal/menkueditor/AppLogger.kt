@@ -30,18 +30,10 @@ object AppLogger {
 
         scope.launch {
             try {
-                // Primary: App private storage (Android 14 never blocks this)
                 val appLogsDir = File(context.getExternalFilesDir(null), "logs")
                 if (!appLogsDir.exists()) appLogsDir.mkdirs()
                 sessionFile = File(appLogsDir, "session_$timestamp.txt")
                 sessionFile?.writeText(header)
-
-                // Secondary backup: Public storage
-                val publicDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
-                if (!publicDir.exists()) publicDir.mkdirs()
-                val publicFile = File(publicDir, "session_$timestamp.txt")
-                publicFile.writeText(header)
-                MediaScannerConnection.scanFile(context, arrayOf(publicFile.absolutePath), null, null)
             } catch (e: Exception) {
             }
         }
@@ -49,24 +41,38 @@ object AppLogger {
 
     fun log(tag: String, message: String) {
         val time = timeFormat.format(Date())
-        val formatted = "[$time] [$tag] $message\n"
+        val formattedLine = "[$time] [$tag] $message\n"
 
         synchronized(liveBuffer) {
-            liveBuffer.append(formatted)
+            liveBuffer.append(formattedLine)
         }
 
         scope.launch {
             try {
-                sessionFile?.appendText(formatted)
+                sessionFile?.appendText(formattedLine)
             } catch (e: Exception) {
             }
         }
     }
 
-    // Live RAM Buffer: Guarantees in-app log viewer displays 100% of actions instantly!
     fun getLiveLog(): String {
         return synchronized(liveBuffer) {
             liveBuffer.toString()
+        }
+    }
+
+    // Direct On-Demand Exporter to /sdcard/MenkuEditor/logs/
+    fun exportLogsToPublicFolder(context: Context): String {
+        return try {
+            val publicDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
+            if (!publicDir.exists()) publicDir.mkdirs()
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val exportFile = File(publicDir, "session_export_$timestamp.txt")
+            exportFile.writeText(getLiveLog())
+            MediaScannerConnection.scanFile(context, arrayOf(exportFile.absolutePath), null, null)
+            "Exported: ${exportFile.name}"
+        } catch (e: Exception) {
+            "Export failed: ${e.message}"
         }
     }
 }
