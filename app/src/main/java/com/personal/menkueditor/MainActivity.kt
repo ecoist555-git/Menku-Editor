@@ -4,6 +4,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -36,7 +37,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import java.io.File
 import java.io.PrintWriter
@@ -51,6 +51,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupCrashLogger()
+
+        // Initialize background session logger
+        AppLogger.init()
+        AppLogger.log("APP", "Menku Studio launched on Redmi 15C")
 
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -82,7 +86,9 @@ class MainActivity : ComponentActivity() {
                 val pw = PrintWriter(sw)
                 throwable.printStackTrace(pw)
 
-                logFile.writeText("CRASH ON THREAD: ${thread.name}\n\n$sw")
+                val crashDetails = "CRASH ON THREAD: ${thread.name}\n\n$sw"
+                logFile.writeText(crashDetails)
+                AppLogger.log("CRASH", crashDetails)
             } catch (e: Exception) {
             } finally {
                 defaultHandler?.uncaughtException(thread, throwable)
@@ -104,6 +110,7 @@ fun EditorStudioScreen() {
 
     DisposableEffect(exoPlayer) {
         onDispose {
+            exoPlayer.clearVideoTextureView(null)
             exoPlayer.release()
         }
     }
@@ -169,61 +176,69 @@ fun EditorStudioScreen() {
             playheadMs < (it.timelineStartMs + it.durationMs)
     }
 
-    // 1. CLEAN PLAYBACK ENGINE (ExoPlayer + Timeline in 100% lockstep)
+    // 1. LIVE PLAYBACK ENGINE: Lets ExoPlayer decode frames continuously without stutter!
     LaunchedEffect(isPlaying) {
         if (!isPlaying) {
             exoPlayer.pause()
             return@LaunchedEffect
         }
 
-        var lastTime = System.nanoTime()
+        var lastWallTime = System.currentTimeMillis()
         while (isPlaying && playheadMs < project.durationMs) {
-            delay(16L) // 60 FPS update loop
-            val now = System.nanoTime()
-            val deltaMs = ((now - lastTime) / 1_000_000L).coerceAtLeast(0L)
-            lastTime = now
+            delay(16L) // 60 FPS clock
+            val now = System.currentTimeMillis()
+            val delta = now - lastWallTime
+            lastWallTime = now
 
-            val nextPlayhead = playheadMs + deltaMs
-            if (nextPlayhead >= project.durationMs) {
-                playheadMs = project.durationMs
-                isPlaying = false
-                exoPlayer.pause()
-                break
-            }
-
-            val clip = project.clips.find {
+            val currentVideo = project.clips.find {
                 it.mediaType == MediaType.VIDEO &&
                     it.sourceUri.isNotEmpty() &&
-                    nextPlayhead >= it.timelineStartMs &&
-                    nextPlayhead < (it.timelineStartMs + it.durationMs)
+                    playheadMs >= it.timelineStartMs &&
+                    playheadMs < (it.timelineStartMs + it.durationMs)
             }
 
-            if (clip != null) {
-                if (loadedVideoUri != clip.sourceUri) {
-                    loadedVideoUri = clip.sourceUri
-                    exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(clip.sourceUri)))
+            if (currentVideo != null) {
+                // Ensure media is loaded
+                if (loadedVideoUri != currentVideo.sourceUri) {
+                    loadedVideoUri = currentVideo.sourceUri
+                    exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(currentVideo.sourceUri)))
                     exoPlayer.prepare()
-                }
-                val mediaTime = (nextPlayhead - clip.timelineStartMs) + clip.sourceStartMs
-                if (!exoPlayer.isPlaying) {
-                    exoPlayer.seekTo(mediaTime)
+                    val targetMediaTime = (playheadMs - currentVideo.timelineStartMs) + currentVideo.sourceStartMs
+                    exoPlayer.seekTo(targetMediaTime)
+                    exoPlayer.play()
+                } else if (!exoPlayer.playWhenReady) {
+                    val targetMediaTime = (playheadMs - currentVideo.timelineStartMs) + currentVideo.sourceStartMs
+                    exoPlayer.seekTo(targetMediaTime)
                     exoPlayer.play()
                 }
-                // Lock playhead strictly to ExoPlayer's hardware clock
-                val actualMediaPos = exoPlayer.currentPosition
-                val actualPlayhead = clip.timelineStartMs + (actualMediaPos - clip.sourceStartMs)
-                playheadMs = actualPlayhead.coerceIn(clip.timelineStartMs, clip.timelineStartMs + clip.durationMs)
+
+                // Sync playhead smoothly with ExoPlayer's true playback position
+                val clipPos = exoPlayer.currentPosition
+                val syncPlayhead = currentVideo.timelineStartMs + (clipPos - currentVideo.sourceStartMs)
+                val clipEnd = currentVideo.timelineStartMs + currentVideo.durationMs
+
+                if (syncPlayhead >= clipEnd) {
+                    exoPlayer.pause()
+                    playheadMs = clipEnd
+                } else {
+                    playheadMs = maxOf(playheadMs, syncPlayhead)
+                }
             } else {
-                if (exoPlayer.isPlaying) {
+                if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
                     exoPlayer.pause()
                 }
-                playheadMs = nextPlayhead
+                playheadMs = (playheadMs + delta).coerceAtMost(project.durationMs)
             }
+        }
+
+        if (playheadMs >= project.durationMs) {
+            isPlaying = false
+            exoPlayer.pause()
         }
     }
 
-    // 2. PRECISE SCRUBBING: Rewind and Fast-Forward frame-by-frame when paused
-    LaunchedEffect(playheadMs, isPlaying) {
+    // 2. LIVE SCRUBBING ENGINE: Rewinds or Fast-forwards still frames when finger moves
+    LaunchedEffect(playheadMs) {
         if (!isPlaying) {
             if (activeVideoClip != null) {
                 if (loadedVideoUri != activeVideoClip.sourceUri) {
@@ -232,13 +247,11 @@ fun EditorStudioScreen() {
                     exoPlayer.prepare()
                 }
                 val targetMediaTime = (playheadMs - activeVideoClip.timelineStartMs) + activeVideoClip.sourceStartMs
-                exoPlayer.pause()
                 exoPlayer.seekTo(targetMediaTime)
             } else {
                 if (exoPlayer.isPlaying) {
                     exoPlayer.pause()
                 }
-                // When playhead is scrubbed back to 0, rewind video to the beginning
                 if (playheadMs == 0L && loadedVideoUri != null) {
                     exoPlayer.seekTo(0L)
                 }
@@ -307,16 +320,19 @@ fun EditorStudioScreen() {
                 selectedClipId = newClip.id
                 project = project.copy(clips = updatedClips, durationMs = newProjectDuration)
 
+                AppLogger.log("INGEST", "Imported video ($insertDurationMs ms) at playhead: $insertStartMs ms")
+
                 loadedVideoUri = uri.toString()
                 exoPlayer.setMediaItem(MediaItem.fromUri(uri))
                 exoPlayer.prepare()
                 exoPlayer.seekTo(0L)
             } catch (e: Exception) {
+                AppLogger.log("INGEST_ERROR", e.message ?: "Failed to read video")
             }
         }
     }
 
-    // 4. SMART MOVE UP (Empty space -> move clip; Occupied space -> swap tracks!)
+    // 4. SMART UP (Empty Lane -> Move Clip; Occupied Lane -> Swap Whole Tracks!)
     fun moveSelectedClipUp() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
@@ -330,6 +346,7 @@ fun EditorStudioScreen() {
                 }
                 project = project.copy(clips = updatedClips.toMutableList())
                 selectedTrackId = targetTrack.id
+                AppLogger.log("LAYER", "Clip ${clip.title} moved up to empty lane: ${targetTrack.name}")
             } else {
                 val updatedTracks = project.tracks.toMutableList()
                 val temp = updatedTracks[currentTrackIndex]
@@ -337,11 +354,12 @@ fun EditorStudioScreen() {
                 updatedTracks[currentTrackIndex - 1] = temp
                 updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
                 project = project.copy(tracks = updatedTracks)
+                AppLogger.log("LAYER", "Track ${temp.name} swapped places with track above")
             }
         }
     }
 
-    // 5. SMART MOVE DOWN (Empty space -> move clip; Occupied space -> swap tracks!)
+    // 5. SMART DOWN (Empty Lane -> Move Clip; Occupied Lane -> Swap Whole Tracks!)
     fun moveSelectedClipDown() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
@@ -355,6 +373,7 @@ fun EditorStudioScreen() {
                 }
                 project = project.copy(clips = updatedClips.toMutableList())
                 selectedTrackId = targetTrack.id
+                AppLogger.log("LAYER", "Clip ${clip.title} moved down to empty lane: ${targetTrack.name}")
             } else {
                 val updatedTracks = project.tracks.toMutableList()
                 val temp = updatedTracks[currentTrackIndex]
@@ -362,6 +381,7 @@ fun EditorStudioScreen() {
                 updatedTracks[currentTrackIndex + 1] = temp
                 updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
                 project = project.copy(tracks = updatedTracks)
+                AppLogger.log("LAYER", "Track ${temp.name} swapped places with track below")
             }
         }
     }
@@ -377,16 +397,18 @@ fun EditorStudioScreen() {
         if (selectedTrackId == track.id) {
             selectedTrackId = updatedTracks.firstOrNull()?.id ?: ""
         }
+        AppLogger.log("TRACK", "Deleted track: ${track.name}")
     }
 
     fun deleteSelectedClip() {
         if (selectedClipId == null) return
+        val clip = project.clips.find { it.id == selectedClipId }
         val updatedClips = project.clips.filter { it.id != selectedClipId }.toMutableList()
         selectedClipId = null
         project = project.copy(clips = updatedClips)
+        AppLogger.log("CLIP", "Deleted clip: ${clip?.title}")
     }
 
-    // UNIVERSAL SPLIT: Works on Video, Text, Image, Audio!
     fun splitSelectedClip() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val clipStart = selected.timelineStartMs
@@ -412,6 +434,7 @@ fun EditorStudioScreen() {
 
             selectedClipId = secondPart.id
             project = project.copy(clips = updatedClips)
+            AppLogger.log("SPLIT", "Split clip '${selected.title}' at ${playheadMs}ms")
         }
     }
 
@@ -442,7 +465,7 @@ fun EditorStudioScreen() {
 
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // --- TOP AREA: Live Canvas Preview Box ---
+        // --- TOP AREA: Live Canvas Preview Box (Powered by TextureView) ---
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -450,38 +473,46 @@ fun EditorStudioScreen() {
                 .background(Color(0xFF000000)),
             contentAlignment = Alignment.Center
         ) {
-            if (loadedVideoUri != null && activeVideoClip != null) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = false
+            // Permanently mounted TextureView: Updates frames live without needing screen touches!
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        exoPlayer.setVideoTextureView(this)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // When no video is playing, display black screen with project info overlay
+            if (activeVideoClip == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "CANVAS PREVIEW",
+                            color = Color.DarkGray,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (selectedClip != null) {
+                            Text(
+                                text = "${selectedClip.title} (${selectedClip.mediaType})",
+                                color = Color(0xFF03DAC5),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else {
+                            Text(
+                                text = "Tap a track, then '+ Media' to add video",
+                                color = Color.Gray,
+                                fontSize = 11.sp
+                            )
                         }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "CANVAS PREVIEW",
-                        color = Color.DarkGray,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    if (selectedClip != null) {
-                        Text(
-                            text = "${selectedClip.title} (${selectedClip.mediaType})",
-                            color = Color(0xFF03DAC5),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    } else {
-                        Text(
-                            text = "Tap a track header, then '+ Media' to add video",
-                            color = Color.Gray,
-                            fontSize = 11.sp
-                        )
                     }
                 }
             }
@@ -522,6 +553,7 @@ fun EditorStudioScreen() {
                             playheadMs = 0L
                         }
                         isPlaying = !isPlaying
+                        AppLogger.log("PLAYBACK", if (isPlaying) "Playing at ${playheadMs}ms" else "Paused at ${playheadMs}ms")
                     },
                     modifier = Modifier
                         .size(36.dp)
@@ -546,6 +578,7 @@ fun EditorStudioScreen() {
                     updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
                     project = project.copy(tracks = updated)
                     selectedTrackId = newId
+                    AppLogger.log("TRACK", "Added Layer $nextNum")
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E2E2E)),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -603,7 +636,10 @@ fun EditorStudioScreen() {
             },
             isPlaying = isPlaying,
             onUserInteracting = {
-                isPlaying = false
+                if (isPlaying) {
+                    isPlaying = false
+                    AppLogger.log("USER", "Paused playback via timeline touch")
+                }
             },
             selectedClipId = selectedClipId,
             selectedTrackId = selectedTrackId,
