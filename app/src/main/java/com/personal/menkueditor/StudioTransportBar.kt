@@ -6,8 +6,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Diamond
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -21,6 +23,9 @@ import java.util.Locale
 fun StudioTransportBar(
     playheadMs: Long,
     isPlaying: Boolean,
+    canKeyframe: Boolean,
+    hasKeyframeAtPlayhead: Boolean,
+    onToggleKeyframe: () -> Unit,
     onTogglePlay: () -> Unit,
     onAddTrack: () -> Unit,
     onExit: () -> Unit,
@@ -42,18 +47,20 @@ fun StudioTransportBar(
             Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color(0xFFE57373), modifier = Modifier.size(18.dp))
         }
 
-        // Timecode + Play/Pause Button
+        // Center Transport: Timecode + Play Button + Keyframe Diamond!
         Row(verticalAlignment = Alignment.CenterVertically) {
             val sec = playheadMs / 1000
             val ms = (playheadMs % 1000) / 10
             Text(
                 text = String.format(Locale.US, "%02d:%02d.%02d", sec / 60, sec % 60, ms),
                 color = Color.White,
-                fontSize = 13.sp
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
             )
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
+            // Play / Pause Button
             IconButton(
                 onClick = onTogglePlay,
                 modifier = Modifier
@@ -66,6 +73,33 @@ fun StudioTransportBar(
                     tint = Color.Black,
                     modifier = Modifier.size(22.dp)
                 )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // KEYFRAME DIAMOND BUTTON (PowerDirector Style!)
+            IconButton(
+                onClick = onToggleKeyframe,
+                enabled = canKeyframe,
+                modifier = Modifier.size(32.dp)
+            ) {
+                if (hasKeyframeAtPlayhead) {
+                    // Solid Diamond = Keyframe exists! Tap to remove
+                    Icon(
+                        Icons.Default.Diamond,
+                        contentDescription = "Remove Keyframe",
+                        tint = Color(0xFF03DAC5),
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    // Outlined Diamond = Tap to add keyframe!
+                    Icon(
+                        Icons.Outlined.Diamond,
+                        contentDescription = "Add Keyframe",
+                        tint = if (canKeyframe) Color(0xFFFFD54F) else Color.DarkGray,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
