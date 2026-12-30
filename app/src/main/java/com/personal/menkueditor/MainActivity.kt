@@ -52,7 +52,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setupCrashLogger()
 
-        // Pass application context to ensure Xiaomi File Manager indexes log files immediately
         AppLogger.init(applicationContext)
         AppLogger.log("APP", "Menku Studio launched on Redmi 15C")
 
@@ -115,15 +114,16 @@ fun EditorStudioScreen() {
         }
     }
 
+    // Top-to-Bottom order: Layer 1 is on top!
     var project by remember {
         mutableStateOf(
             Project(
                 name = "My Menku Cut",
                 durationMs = 15000L,
                 tracks = mutableListOf(
-                    Track(id = "layer_3", name = "Layer 3", zIndex = 2),
+                    Track(id = "layer_1", name = "Layer 1", zIndex = 2),
                     Track(id = "layer_2", name = "Layer 2", zIndex = 1),
-                    Track(id = "layer_1", name = "Layer 1", zIndex = 0)
+                    Track(id = "layer_3", name = "Layer 3", zIndex = 0)
                 ),
                 clips = mutableListOf(
                     Clip(
@@ -161,6 +161,9 @@ fun EditorStudioScreen() {
     var selectedTrackId by remember { mutableStateOf("layer_1") }
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
 
+    // Safeguard dialog state: holds indices of tracks to swap
+    var pendingTrackSwap by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
         return project.clips.any {
@@ -185,7 +188,7 @@ fun EditorStudioScreen() {
 
         var lastWallTime = System.currentTimeMillis()
         while (isPlaying && playheadMs < project.durationMs) {
-            delay(16L) // 60 FPS clock
+            delay(16L)
             val now = System.currentTimeMillis()
             val delta = now - lastWallTime
             lastWallTime = now
@@ -232,7 +235,7 @@ fun EditorStudioScreen() {
         if (playheadMs >= project.durationMs) {
             isPlaying = false
             exoPlayer.pause()
-            AppLogger.log("PLAYBACK", "Reached end of project (duration: ${project.durationMs}ms)")
+            AppLogger.log("PLAYBACK", "Finished project duration")
         }
     }
 
@@ -331,7 +334,18 @@ fun EditorStudioScreen() {
         }
     }
 
-    // 4. SMART UP
+    // Executes track swap after confirmation
+    fun executeTrackSwap(fromIdx: Int, toIdx: Int) {
+        val updatedTracks = project.tracks.toMutableList()
+        val temp = updatedTracks[fromIdx]
+        updatedTracks[fromIdx] = updatedTracks[toIdx]
+        updatedTracks[toIdx] = temp
+        updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+        project = project.copy(tracks = updatedTracks)
+        AppLogger.log("LAYER", "Confirmed swap of entire track '${temp.name}' with '${updatedTracks[fromIdx].name}'")
+    }
+
+    // 4. SMART UP WITH CONFIRMATION SAFEGUARD
     fun moveSelectedClipUp() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
@@ -340,6 +354,7 @@ fun EditorStudioScreen() {
             val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
 
             if (!isOccupied) {
+                // Instant move for cut clip!
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
@@ -347,18 +362,13 @@ fun EditorStudioScreen() {
                 selectedTrackId = targetTrack.id
                 AppLogger.log("LAYER", "Clip '${clip.title}' moved up to empty lane: ${targetTrack.name}")
             } else {
-                val updatedTracks = project.tracks.toMutableList()
-                val temp = updatedTracks[currentTrackIndex]
-                updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex - 1]
-                updatedTracks[currentTrackIndex - 1] = temp
-                updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
-                project = project.copy(tracks = updatedTracks)
-                AppLogger.log("LAYER", "Swapped track '${temp.name}' with track above")
+                // Trigger Safeguard Dialog before swapping whole tracks!
+                pendingTrackSwap = Pair(currentTrackIndex, currentTrackIndex - 1)
             }
         }
     }
 
-    // 5. SMART DOWN
+    // 5. SMART DOWN WITH CONFIRMATION SAFEGUARD
     fun moveSelectedClipDown() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
@@ -367,6 +377,7 @@ fun EditorStudioScreen() {
             val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
 
             if (!isOccupied) {
+                // Instant move for cut clip!
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
@@ -374,13 +385,8 @@ fun EditorStudioScreen() {
                 selectedTrackId = targetTrack.id
                 AppLogger.log("LAYER", "Clip '${clip.title}' moved down to empty lane: ${targetTrack.name}")
             } else {
-                val updatedTracks = project.tracks.toMutableList()
-                val temp = updatedTracks[currentTrackIndex]
-                updatedTracks[currentTrackIndex] = updatedTracks[currentTrackIndex + 1]
-                updatedTracks[currentTrackIndex + 1] = temp
-                updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
-                project = project.copy(tracks = updatedTracks)
-                AppLogger.log("LAYER", "Swapped track '${temp.name}' with track below")
+                // Trigger Safeguard Dialog before swapping whole tracks!
+                pendingTrackSwap = Pair(currentTrackIndex, currentTrackIndex + 1)
             }
         }
     }
@@ -463,9 +469,46 @@ fun EditorStudioScreen() {
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
 
+    // TRACK-SWAP SAFEGUARD DIALOG
+    if (pendingTrackSwap != null) {
+        val (fromIdx, toIdx) = pendingTrackSwap!!
+        val fromName = project.tracks.getOrNull(fromIdx)?.name ?: "Track"
+        val toName = project.tracks.getOrNull(toIdx)?.name ?: "Track"
+
+        AlertDialog(
+            onDismissRequest = { pendingTrackSwap = null },
+            title = { Text("Swap Whole Tracks?", fontWeight = FontWeight.Bold, color = Color.White) },
+            text = {
+                Text(
+                    "The target lane is occupied at this timestamp. Do you want to swap the depth order of '$fromName' and '$toName'?",
+                    color = Color.LightGray,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        executeTrackSwap(fromIdx, toIdx)
+                        pendingTrackSwap = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5))
+                ) {
+                    Text("Swap Tracks", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTrackSwap = null }) {
+                    Text("Cancel", color = Color.Gray)
+                }
+            },
+            containerColor = Color(0xFF1E1E1E),
+            shape = RoundedCornerShape(12.dp)
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // --- TOP AREA: 16:9 Letterboxed Canvas Preview (PowerDirector Style) ---
+        // --- TOP AREA: 16:9 Letterboxed Canvas Preview ---
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -473,7 +516,6 @@ fun EditorStudioScreen() {
                 .background(Color(0xFF000000)),
             contentAlignment = Alignment.Center
         ) {
-            // Calculate exact 16:9 aspect ratio bounds with letterboxing
             val containerWidth = maxWidth
             val containerHeight = maxHeight
             val targetRatio = 16f / 9f
@@ -485,7 +527,6 @@ fun EditorStudioScreen() {
                 Pair(containerWidth, containerWidth / targetRatio)
             }
 
-            // Fixed 16:9 Viewport Box
             Box(
                 modifier = Modifier
                     .size(canvasWidth, canvasHeight)
@@ -555,7 +596,6 @@ fun EditorStudioScreen() {
                 Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color(0xFFE57373), modifier = Modifier.size(18.dp))
             }
 
-            // Timecode + Play/Pause Button
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val sec = playheadMs / 1000
                 val ms = (playheadMs % 1000) / 10
@@ -589,13 +629,12 @@ fun EditorStudioScreen() {
                 }
             }
 
-            // Add Layer Button
             Button(
                 onClick = {
                     val nextNum = project.tracks.size + 1
                     val newId = "layer_$nextNum"
                     val updated = project.tracks.toMutableList()
-                    updated.add(0, Track(id = newId, name = "Layer $nextNum", zIndex = updated.size))
+                    updated.add(Track(id = newId, name = "Layer $nextNum", zIndex = 0))
                     updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
                     project = project.copy(tracks = updated)
                     selectedTrackId = newId
@@ -632,12 +671,12 @@ fun EditorStudioScreen() {
                 Icon(Icons.Default.ContentCut, contentDescription = "Split", tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
 
-            // ⬆ SMART MOVE UP
+            // ⬆ MOVE UP
             IconButton(onClick = { moveSelectedClipUp() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up / Swap Track", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
 
-            // ⬇ SMART MOVE DOWN
+            // ⬇ MOVE DOWN
             IconButton(onClick = { moveSelectedClipDown() }, enabled = hasSelection, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down / Swap Track", tint = if (hasSelection) Color(0xFF03DAC5) else Color.DarkGray, modifier = Modifier.size(18.dp))
             }
