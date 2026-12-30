@@ -12,6 +12,7 @@ import java.util.Date
 import java.util.Locale
 
 object AppLogger {
+    private val liveBuffer = StringBuilder()
     private var sessionFile: File? = null
     private var appContext: Context? = null
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -19,47 +20,53 @@ object AppLogger {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        try {
-            val logsDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
-            if (!logsDir.exists()) logsDir.mkdirs()
-
-            // Keep only the newest 5 session logs
-            val sessionFiles = logsDir.listFiles { file ->
-                file.name.startsWith("session_") && file.name.endsWith(".txt")
-            }?.sortedByDescending { it.lastModified() } ?: emptyList()
-
-            if (sessionFiles.size >= 5) {
-                sessionFiles.drop(4).forEach { it.delete() }
-            }
-
-            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            sessionFile = File(logsDir, "session_$timestamp.txt")
-            sessionFile?.writeText("=== MENKU STUDIO SESSION LOG [$timestamp] ===\n\n")
-
-            // Force Xiaomi File Manager to index the new log file immediately!
-            notifyMediaScanner(sessionFile)
-        } catch (e: Exception) {
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val header = "=== MENKU STUDIO SESSION [$timestamp] ===\n\n"
+        
+        synchronized(liveBuffer) {
+            liveBuffer.clear()
+            liveBuffer.append(header)
         }
-    }
-
-    fun log(tag: String, message: String) {
-        val time = timeFormat.format(Date())
-        val formattedLine = "[$time] [$tag] $message\n"
 
         scope.launch {
             try {
-                sessionFile?.appendText(formattedLine)
+                // Primary: App private storage (Android 14 never blocks this)
+                val appLogsDir = File(context.getExternalFilesDir(null), "logs")
+                if (!appLogsDir.exists()) appLogsDir.mkdirs()
+                sessionFile = File(appLogsDir, "session_$timestamp.txt")
+                sessionFile?.writeText(header)
+
+                // Secondary backup: Public storage
+                val publicDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
+                if (!publicDir.exists()) publicDir.mkdirs()
+                val publicFile = File(publicDir, "session_$timestamp.txt")
+                publicFile.writeText(header)
+                MediaScannerConnection.scanFile(context, arrayOf(publicFile.absolutePath), null, null)
             } catch (e: Exception) {
             }
         }
     }
 
-    private fun notifyMediaScanner(file: File?) {
-        val ctx = appContext ?: return
-        val path = file?.absolutePath ?: return
-        try {
-            MediaScannerConnection.scanFile(ctx, arrayOf(path), null, null)
-        } catch (e: Exception) {
+    fun log(tag: String, message: String) {
+        val time = timeFormat.format(Date())
+        val formatted = "[$time] [$tag] $message\n"
+
+        synchronized(liveBuffer) {
+            liveBuffer.append(formatted)
+        }
+
+        scope.launch {
+            try {
+                sessionFile?.appendText(formatted)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    // Live RAM Buffer: Guarantees in-app log viewer displays 100% of actions instantly!
+    fun getLiveLog(): String {
+        return synchronized(liveBuffer) {
+            liveBuffer.toString()
         }
     }
 }
