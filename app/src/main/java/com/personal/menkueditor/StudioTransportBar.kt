@@ -1,91 +1,84 @@
 package com.personal.menkueditor
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 @Composable
-fun StudioActionBar(
-    hasSelection: Boolean,
-    canSplit: Boolean,
-    onDeselect: () -> Unit,
-    onPickVideo: () -> Unit,
-    onPickImage: () -> Unit,
-    onAddText: () -> Unit,
-    onSplit: () -> Unit,
-    onReplace: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onDuplicate: () -> Unit,
-    onDeleteClip: () -> Unit,
-    onViewLogs: () -> Unit,
+fun StudioTransportBar(
+    playheadMs: Long,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit,
+    onAddTrack: () -> Unit,
+    onExit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scrollState = rememberScrollState()
-
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF141414))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .horizontalScroll(scrollState),
+            .background(Color(0xFF1E1E1E))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        if (!hasSelection) {
-            // GLOBAL MODE (Docked at phone bottom)
-            ToolButton(icon = Icons.Default.VideoLibrary, label = "Video", tint = Color(0xFF03DAC5), onClick = onPickVideo)
-            ToolButton(icon = Icons.Default.Image, label = "Photo", tint = Color(0xFF4CAF50), onClick = onPickImage)
-            ToolButton(icon = Icons.Default.TextFields, label = "Text", tint = Color(0xFFFF9800), onClick = onAddText)
-            ToolButton(icon = Icons.Default.Description, label = "Logs", tint = Color(0xFF90CAF9), onClick = onViewLogs)
-        } else {
-            // CLIP EDIT MODE (PowerDirector style)
-            ToolButton(icon = Icons.AutoMirrored.Filled.ArrowBack, label = "Back", tint = Color.LightGray, onClick = onDeselect)
-            ToolButton(icon = Icons.Default.ContentCut, label = "Split", tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray, enabled = canSplit, onClick = onSplit)
-            ToolButton(icon = Icons.Default.Sync, label = "Replace", tint = Color(0xFF00E676), onClick = onReplace)
-            ToolButton(icon = Icons.Default.ArrowUpward, label = "Move Up", tint = Color(0xFF03DAC5), onClick = onMoveUp)
-            ToolButton(icon = Icons.Default.ArrowDownward, label = "Move Down", tint = Color(0xFF03DAC5), onClick = onMoveDown)
-            ToolButton(icon = Icons.Default.ContentCopy, label = "Duplicate", tint = Color(0xFF80D8FF), onClick = onDuplicate)
-            ToolButton(icon = Icons.Default.Delete, label = "Delete", tint = Color(0xFFE57373), onClick = onDeleteClip)
-        }
-    }
-}
-
-@Composable
-private fun ToolButton(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    enabled: Boolean = true,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(horizontal = 2.dp)
-    ) {
+        // Exit Button
         IconButton(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = Modifier.size(34.dp)
+            onClick = onExit,
+            modifier = Modifier.size(28.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = if (enabled) tint else Color.DarkGray, modifier = Modifier.size(20.dp))
+            Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color(0xFFE57373), modifier = Modifier.size(18.dp))
         }
-        Text(
-            text = label,
-            color = if (enabled) Color.LightGray else Color.DarkGray,
-            fontSize = 9.sp
-        )
+
+        // Timecode + Play/Pause Button
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val sec = playheadMs / 1000
+            val ms = (playheadMs % 1000) / 10
+            Text(
+                text = String.format(Locale.US, "%02d:%02d.%02d", sec / 60, sec % 60, ms),
+                color = Color.White,
+                fontSize = 13.sp
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            IconButton(
+                onClick = onTogglePlay,
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(Color(0xFF03DAC5), RoundedCornerShape(18.dp))
+            ) {
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = "Play/Pause",
+                    tint = Color.Black,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        // Add Layer Button
+        Button(
+            onClick = onAddTrack,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E2E2E)),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            shape = RoundedCornerShape(6.dp)
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFF03DAC5), modifier = Modifier.size(14.dp))
+            Spacer(modifier = Modifier.width(2.dp))
+            Text("Layer", color = Color.White, fontSize = 11.sp)
+        }
     }
 }
