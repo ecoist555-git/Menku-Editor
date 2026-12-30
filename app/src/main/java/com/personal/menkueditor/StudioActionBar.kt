@@ -25,8 +25,12 @@ fun StudioActionBar(
     onPickImage: () -> Unit,
     onAddText: () -> Unit,
     onSplit: () -> Unit,
+    onReplace: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onDuplicate: () -> Unit,
     onDeleteClip: () -> Unit,
+    onViewLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -34,22 +38,26 @@ fun StudioActionBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF161616))
-            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .background(Color(0xFF141414))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .horizontalScroll(scrollState),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (!hasSelection) {
-            // GLOBAL MODE (Nothing Selected)
+            // GLOBAL MODE (Docked at phone bottom)
             ToolButton(icon = Icons.Default.VideoLibrary, label = "Video", tint = Color(0xFF03DAC5), onClick = onPickVideo)
             ToolButton(icon = Icons.Default.Image, label = "Photo", tint = Color(0xFF4CAF50), onClick = onPickImage)
             ToolButton(icon = Icons.Default.TextFields, label = "Text", tint = Color(0xFFFF9800), onClick = onAddText)
+            ToolButton(icon = Icons.Default.Description, label = "Logs", tint = Color(0xFF90CAF9), onClick = onViewLogs)
         } else {
-            // EDIT MODE (Clip Selected - PowerDirector style)
+            // CLIP EDIT MODE (PowerDirector style)
             ToolButton(icon = Icons.AutoMirrored.Filled.ArrowBack, label = "Back", tint = Color.LightGray, onClick = onDeselect)
             ToolButton(icon = Icons.Default.ContentCut, label = "Split", tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray, enabled = canSplit, onClick = onSplit)
-            ToolButton(icon = Icons.Default.ContentCopy, label = "Duplicate", tint = Color(0xFF03DAC5), onClick = onDuplicate)
+            ToolButton(icon = Icons.Default.Sync, label = "Replace", tint = Color(0xFF00E676), onClick = onReplace)
+            ToolButton(icon = Icons.Default.ArrowUpward, label = "Move Up", tint = Color(0xFF03DAC5), onClick = onMoveUp)
+            ToolButton(icon = Icons.Default.ArrowDownward, label = "Move Down", tint = Color(0xFF03DAC5), onClick = onMoveDown)
+            ToolButton(icon = Icons.Default.ContentCopy, label = "Duplicate", tint = Color(0xFF80D8FF), onClick = onDuplicate)
             ToolButton(icon = Icons.Default.Delete, label = "Delete", tint = Color(0xFFE57373), onClick = onDeleteClip)
         }
     }
