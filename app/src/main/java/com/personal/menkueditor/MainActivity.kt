@@ -86,6 +86,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Interpolates float between two values with smooth ease-in-out curve
+fun interpolateFloat(start: Float, end: Float, fraction: Float, easing: EasingCurve): Float {
+    val curvedFraction = when (easing) {
+        EasingCurve.LINEAR -> fraction
+        EasingCurve.EASE_IN_OUT -> {
+            if (fraction < 0.5f) 2f * fraction * fraction else 1f - (-2f * fraction + 2f) * (-2f * fraction + 2f) / 2f
+        }
+    }
+    return start + (end - start) * curvedFraction
+}
+
 @Composable
 fun EditorStudioScreen() {
     val context = LocalContext.current
@@ -155,6 +166,90 @@ fun EditorStudioScreen() {
     var showTransformTray by remember { mutableStateOf(false) }
     var isSnappingEnabled by remember { mutableStateOf(true) }
     var exportStatusMessage by remember { mutableStateOf("") }
+
+    val selectedClip = project.clips.find { it.id == selectedClipId }
+
+    // Evaluates live animated transform taking keyframes into account!
+    fun getAnimatedTransform(clip: Clip, currentTimelineMs: Long): ClipTransform {
+        if (clip.keyframes.isEmpty()) return clip.transform
+
+        val clipTimeMs = currentTimelineMs - clip.timelineStartMs
+        val sortedKfs = clip.keyframes.sortedBy { it.timeOffsetMs }
+
+        // Before first keyframe
+        if (clipTimeMs <= sortedKfs.first().timeOffsetMs) {
+            val k = sortedKfs.first()
+            return ClipTransform(k.x, k.y, k.scale, k.rotation, clip.transform.opacity)
+        }
+        // After last keyframe
+        if (clipTimeMs >= sortedKfs.last().timeOffsetMs) {
+            val k = sortedKfs.last()
+            return ClipTransform(k.x, k.y, k.scale, k.rotation, clip.transform.opacity)
+        }
+
+        // Interpolate between two keyframes
+        for (i in 0 until sortedKfs.size - 1) {
+            val k1 = sortedKfs[i]
+            val k2 = sortedKfs[i + 1]
+            if (clipTimeMs in k1.timeOffsetMs..k2.timeOffsetMs) {
+                val span = (k2.timeOffsetMs - k1.timeOffsetMs).toFloat().coerceAtLeast(1f)
+                val fraction = (clipTimeMs - k1.timeOffsetMs) / span
+                return ClipTransform(
+                    x = interpolateFloat(k1.x, k2.x, fraction, k1.easing),
+                    y = interpolateFloat(k1.y, k2.y, fraction, k1.easing),
+                    scale = interpolateFloat(k1.scale, k2.scale, fraction, k1.easing),
+                    rotation = interpolateFloat(k1.rotation, k2.rotation, fraction, k1.easing),
+                    opacity = clip.transform.opacity
+                )
+            }
+        }
+        return clip.transform
+    }
+
+    val animatedSelectedClip = selectedClip?.let {
+        it.copy(transform = getAnimatedTransform(it, playheadMs))
+    }
+
+    // Keyframe states for the transport button
+    val canKeyframe = selectedClip != null &&
+        playheadMs >= selectedClip.timelineStartMs &&
+        playheadMs <= (selectedClip.timelineStartMs + selectedClip.durationMs)
+
+    val relativePlayheadMs = selectedClip?.let { playheadMs - it.timelineStartMs } ?: 0L
+    val existingKeyframe = selectedClip?.keyframes?.find {
+        kotlin.math.abs(it.timeOffsetMs - relativePlayheadMs) <= 60L // within 60ms threshold
+    }
+
+    // TOGGLE KEYFRAME (Add or Remove at Playhead)
+    fun toggleKeyframeAtPlayhead() {
+        val clip = selectedClip ?: return
+        val currentOffset = (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.durationMs)
+        val updatedKfs = clip.keyframes.toMutableList()
+
+        if (existingKeyframe != null) {
+            // Remove existing keyframe
+            updatedKfs.removeAll { it.id == existingKeyframe.id }
+            AppLogger.log("KEYFRAME", "Removed keyframe at ${currentOffset}ms on '${clip.title}'")
+        } else {
+            // Add new keyframe with current transform values!
+            val currentT = getAnimatedTransform(clip, playheadMs)
+            updatedKfs.add(
+                TransformKeyframe(
+                    timeOffsetMs = currentOffset,
+                    x = currentT.x,
+                    y = currentT.y,
+                    scale = currentT.scale,
+                    rotation = currentT.rotation
+                )
+            )
+            AppLogger.log("KEYFRAME", "Added keyframe at ${currentOffset}ms on '${clip.title}' (Scale: ${currentT.scale}, Rot: ${currentT.rotation}°)")
+        }
+
+        val updatedClips = project.clips.map {
+            if (it.id == clip.id) it.copy(keyframes = updatedKfs) else it
+        }.toMutableList()
+        project = project.copy(clips = updatedClips)
+    }
 
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
@@ -252,7 +347,6 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Ripple Insert
     fun insertClipWithRipple(newClip: Clip) {
         val targetTrack = newClip.trackId
         val insertStartMs = newClip.timelineStartMs
@@ -508,50 +602,59 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
+    // Live Transform Modifier (Updates Keyframe if one exists at playhead!)
     fun onUpdateTransform(deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) {
-        val selected = project.clips.find { it.id == selectedClipId } ?: return
-        val t = selected.transform
+        val selected = selectedClip ?: return
+        val currentT = getAnimatedTransform(selected, playheadMs)
 
-        var newX = t.x + deltaX
-        var newY = t.y + deltaY
-
+        var newX = currentT.x + deltaX
+        var newY = currentT.y + deltaY
         if (isSnappingEnabled) {
             if (kotlin.math.abs(newX) < 12f) newX = 0f
             if (kotlin.math.abs(newY) < 12f) newY = 0f
         }
+        val newScale = (currentT.scale + deltaScale).coerceIn(0.1f, 3.5f)
+        val newRot = (currentT.rotation + deltaRot) % 360f
 
-        val newScale = (t.scale + deltaScale).coerceIn(0.1f, 3.5f)
-        val newRot = (t.rotation + deltaRot) % 360f
-
-        val updated = project.clips.map {
-            if (it.id == selected.id) {
-                it.copy(transform = ClipTransform(newX, newY, newScale, newRot, t.opacity))
-            } else it
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == selected.id) {
+                if (existingKeyframe != null) {
+                    val updatedKfs = clip.keyframes.map { kf ->
+                        if (kf.id == existingKeyframe.id) kf.copy(x = newX, y = newY, scale = newScale, rotation = newRot) else kf
+                    }.toMutableList()
+                    clip.copy(keyframes = updatedKfs)
+                } else {
+                    clip.copy(transform = ClipTransform(newX, newY, newScale, newRot, clip.transform.opacity))
+                }
+            } else clip
         }
-        project = project.copy(clips = updated.toMutableList())
+        project = project.copy(clips = updatedClips.toMutableList())
     }
 
     fun onSetExactTransform(x: Float?, y: Float?, scale: Float?, rot: Float?) {
-        val selected = project.clips.find { it.id == selectedClipId } ?: return
-        val t = selected.transform
+        val selected = selectedClip ?: return
+        val currentT = getAnimatedTransform(selected, playheadMs)
 
-        val updated = project.clips.map {
-            if (it.id == selected.id) {
-                it.copy(
-                    transform = ClipTransform(
-                        x = x ?: t.x,
-                        y = y ?: t.y,
-                        scale = scale ?: t.scale,
-                        rotation = rot ?: t.rotation,
-                        opacity = t.opacity
-                    )
-                )
-            } else it
+        val newX = x ?: currentT.x
+        val newY = y ?: currentT.y
+        val newScale = scale ?: currentT.scale
+        val newRot = rot ?: currentT.rotation
+
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == selected.id) {
+                if (existingKeyframe != null) {
+                    val updatedKfs = clip.keyframes.map { kf ->
+                        if (kf.id == existingKeyframe.id) kf.copy(x = newX, y = newY, scale = newScale, rotation = newRot) else kf
+                    }.toMutableList()
+                    clip.copy(keyframes = updatedKfs)
+                } else {
+                    clip.copy(transform = ClipTransform(newX, newY, newScale, newRot, clip.transform.opacity))
+                }
+            } else clip
         }
-        project = project.copy(clips = updated.toMutableList())
+        project = project.copy(clips = updatedClips.toMutableList())
     }
 
-    val selectedClip = project.clips.find { it.id == selectedClipId }
     val canSplit = selectedClip != null &&
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
@@ -650,19 +753,22 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas + Live Transform Gizmo (Top ~42%)
+        // 1. 16:9 Canvas (Displays Live Animated Keyframe Movement!)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             activeVideoClip = activeVideoClip,
-            selectedClip = selectedClip,
+            selectedClip = animatedSelectedClip,
             onUpdateTransform = { dx, dy, ds, dr -> onUpdateTransform(dx, dy, ds, dr) },
             modifier = Modifier.weight(0.42f)
         )
 
-        // 2. Transport Bar
+        // 2. Transport Bar with PowerDirector Keyframe Diamond Button!
         StudioTransportBar(
             playheadMs = playheadMs,
             isPlaying = isPlaying,
+            canKeyframe = canKeyframe,
+            hasKeyframeAtPlayhead = existingKeyframe != null,
+            onToggleKeyframe = { toggleKeyframeAtPlayhead() },
             onTogglePlay = {
                 if (playheadMs >= project.durationMs) {
                     playheadMs = 0L
@@ -686,10 +792,10 @@ fun EditorStudioScreen() {
             }
         )
 
-        // 3. Middle Area: Shows Docked TransformTray when active, or TimelineView normally!
+        // 3. Middle Area: Docked TransformTray or TimelineView
         if (showTransformTray && selectedClip != null) {
             TransformTray(
-                selectedClip = selectedClip,
+                selectedClip = animatedSelectedClip ?: selectedClip,
                 isSnappingEnabled = isSnappingEnabled,
                 onToggleSnapping = { isSnappingEnabled = it },
                 onUpdateTransform = { dx, dy, ds, dr -> onUpdateTransform(dx, dy, ds, dr) },
@@ -739,7 +845,7 @@ fun EditorStudioScreen() {
             )
         }
 
-        // 4. Action Bar Docked at the Very Bottom
+        // 4. Action Bar Docked at the Bottom Edge
         StudioActionBar(
             hasSelection = selectedClipId != null,
             canSplit = canSplit,
