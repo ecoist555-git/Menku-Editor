@@ -10,12 +10,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -148,6 +151,8 @@ fun EditorStudioScreen() {
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
 
     var pendingTrackSwap by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var showLogsDialog by remember { mutableStateOf(false) }
+    var currentLogsText by remember { mutableStateOf("") }
 
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
@@ -220,7 +225,6 @@ fun EditorStudioScreen() {
         if (playheadMs >= project.durationMs) {
             isPlaying = false
             exoPlayer.pause()
-            AppLogger.log("PLAYBACK", "Finished project duration")
         }
     }
 
@@ -246,7 +250,7 @@ fun EditorStudioScreen() {
         }
     }
 
-    // Helper: Insert any clip with Ripple
+    // Ripple Insert Engine
     fun insertClipWithRipple(newClip: Clip) {
         val targetTrack = newClip.trackId
         val insertStartMs = newClip.timelineStartMs
@@ -287,10 +291,8 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
-    // 1. VIDEO PICKER
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    // Pickers
+    val videoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             try {
                 val retriever = MediaMetadataRetriever()
@@ -310,7 +312,6 @@ fun EditorStudioScreen() {
                 )
                 insertClipWithRipple(newClip)
                 AppLogger.log("IMPORT_VIDEO", "Added video ($insertDurationMs ms) at ${playheadMs}ms")
-
                 loadedVideoUri = uri.toString()
                 exoPlayer.setMediaItem(MediaItem.fromUri(uri))
                 exoPlayer.prepare()
@@ -321,10 +322,7 @@ fun EditorStudioScreen() {
         }
     }
 
-    // 2. PHOTO / IMAGE PICKER
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             val newClip = Clip(
                 id = UUID.randomUUID().toString(),
@@ -333,14 +331,35 @@ fun EditorStudioScreen() {
                 mediaType = MediaType.IMAGE,
                 sourceUri = uri.toString(),
                 timelineStartMs = playheadMs,
-                durationMs = 4000L // Default 4 seconds for still photos!
+                durationMs = 4000L
             )
             insertClipWithRipple(newClip)
             AppLogger.log("IMPORT_PHOTO", "Added photo at ${playheadMs}ms on $selectedTrackId")
         }
     }
 
-    // 3. ADD TEXT
+    // REPLACE PICKER: Keeps exact timeline duration and position, just swaps media!
+    val replacePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            val selected = project.clips.find { it.id == selectedClipId } ?: return@rememberLauncherForActivityResult
+            val updated = project.clips.map {
+                if (it.id == selected.id) {
+                    it.copy(
+                        sourceUri = uri.toString(),
+                        title = "Replaced (${it.mediaType})"
+                    )
+                } else it
+            }
+            project = project.copy(clips = updated.toMutableList())
+            AppLogger.log("REPLACE", "Replaced source for clip '${selected.title}'")
+            if (selected.mediaType == MediaType.VIDEO) {
+                loadedVideoUri = uri.toString()
+                exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+                exoPlayer.prepare()
+            }
+        }
+    }
+
     fun addTextClip() {
         val newClip = Clip(
             id = UUID.randomUUID().toString(),
@@ -356,7 +375,7 @@ fun EditorStudioScreen() {
         AppLogger.log("ADD_TEXT", "Added text at ${playheadMs}ms on $selectedTrackId")
     }
 
-    // 4. DUPLICATE CLIP
+    // DUPLICATE WITH RIPPLE: Pushes subsequent clips cleanly!
     fun duplicateSelectedClip() {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         val newStart = selected.timelineStartMs + selected.durationMs
@@ -365,11 +384,56 @@ fun EditorStudioScreen() {
             title = "${selected.title} (Copy)",
             timelineStartMs = newStart
         )
-        val updated = project.clips.toMutableList().apply { add(cloned) }
-        val newDur = maxOf(project.durationMs, newStart + cloned.durationMs + 2000L)
-        project = project.copy(clips = updated, durationMs = newDur)
-        selectedClipId = cloned.id
-        AppLogger.log("DUPLICATE", "Duplicated '${selected.title}' to ${newStart}ms")
+        insertClipWithRipple(cloned)
+        AppLogger.log("DUPLICATE", "Duplicated '${selected.title}' with ripple to ${newStart}ms")
+    }
+
+    fun executeTrackSwap(fromIdx: Int, toIdx: Int) {
+        val updatedTracks = project.tracks.toMutableList()
+        val temp = updatedTracks[fromIdx]
+        updatedTracks[fromIdx] = updatedTracks[toIdx]
+        updatedTracks[toIdx] = temp
+        updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+        project = project.copy(tracks = updatedTracks)
+        AppLogger.log("LAYER", "Swapped track '${temp.name}' with '${updatedTracks[fromIdx].name}'")
+    }
+
+    fun moveSelectedClipUp() {
+        val clip = project.clips.find { it.id == selectedClipId } ?: return
+        val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
+        if (currentTrackIndex > 0) {
+            val targetTrack = project.tracks[currentTrackIndex - 1]
+            val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
+            if (!isOccupied) {
+                val updatedClips = project.clips.map {
+                    if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+                }
+                project = project.copy(clips = updatedClips.toMutableList())
+                selectedTrackId = targetTrack.id
+                AppLogger.log("LAYER", "Clip '${clip.title}' moved up to: ${targetTrack.name}")
+            } else {
+                pendingTrackSwap = Pair(currentTrackIndex, currentTrackIndex - 1)
+            }
+        }
+    }
+
+    fun moveSelectedClipDown() {
+        val clip = project.clips.find { it.id == selectedClipId } ?: return
+        val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
+        if (currentTrackIndex < project.tracks.size - 1 && currentTrackIndex != -1) {
+            val targetTrack = project.tracks[currentTrackIndex + 1]
+            val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
+            if (!isOccupied) {
+                val updatedClips = project.clips.map {
+                    if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+                }
+                project = project.copy(clips = updatedClips.toMutableList())
+                selectedTrackId = targetTrack.id
+                AppLogger.log("LAYER", "Clip '${clip.title}' moved down to: ${targetTrack.name}")
+            } else {
+                pendingTrackSwap = Pair(currentTrackIndex, currentTrackIndex + 1)
+            }
+        }
     }
 
     fun deleteTrack(track: Track) {
@@ -450,15 +514,87 @@ fun EditorStudioScreen() {
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
 
+    // SAFEGUARD DIALOG
+    if (pendingTrackSwap != null) {
+        val (fromIdx, toIdx) = pendingTrackSwap!!
+        val fromName = project.tracks.getOrNull(fromIdx)?.name ?: "Track"
+        val toName = project.tracks.getOrNull(toIdx)?.name ?: "Track"
+
+        AlertDialog(
+            onDismissRequest = { pendingTrackSwap = null },
+            title = { Text("Swap Whole Tracks?", fontWeight = FontWeight.Bold, color = Color.White) },
+            text = {
+                Text(
+                    "The target lane is occupied at this timestamp. Do you want to swap the order of '$fromName' and '$toName'?",
+                    color = Color.LightGray,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        executeTrackSwap(fromIdx, toIdx)
+                        pendingTrackSwap = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF03DAC5))
+                ) {
+                    Text("Swap Tracks", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTrackSwap = null }) {
+                    Text("Cancel", color = Color.Gray)
+                }
+            },
+            containerColor = Color(0xFF1E1E1E),
+            shape = RoundedCornerShape(12.dp)
+        )
+    }
+
+    // IN-APP LOG VIEWER DIALOG (No file manager needed!)
+    if (showLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogsDialog = false },
+            title = { Text("Session Activity Log", fontWeight = FontWeight.Bold, color = Color(0xFF03DAC5)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(Color(0xFF121212), RoundedCornerShape(8.dp))
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = currentLogsText.ifEmpty { "No activity logged yet." },
+                        color = Color.LightGray,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogsDialog = false }) {
+                    Text("Close", color = Color(0xFF03DAC5))
+                }
+            },
+            containerColor = Color(0xFF1E1E1E),
+            shape = RoundedCornerShape(12.dp)
+        )
+    }
+
+    // --- RESTRUCTURED DOCKED HIERARCHY (PowerDirector Style) ---
     Column(modifier = Modifier.fillMaxSize()) {
 
+        // 1. Preview Canvas (Top 42%)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             activeVideoClip = activeVideoClip,
             selectedClip = selectedClip,
-            modifier = Modifier.weight(0.44f)
+            modifier = Modifier.weight(0.42f)
         )
 
+        // 2. Transport Bar (Exit, Timecode, Play/Pause, Add Layer)
         StudioTransportBar(
             playheadMs = playheadMs,
             isPlaying = isPlaying,
@@ -485,19 +621,7 @@ fun EditorStudioScreen() {
             }
         )
 
-        // Contextual Bottom Drawer (PowerDirector style)
-        StudioActionBar(
-            hasSelection = selectedClipId != null,
-            canSplit = canSplit,
-            onDeselect = { selectedClipId = null },
-            onPickVideo = { videoPickerLauncher.launch("video/*") },
-            onPickImage = { imagePickerLauncher.launch("image/*") },
-            onAddText = { addTextClip() },
-            onSplit = { splitSelectedClip() },
-            onDuplicate = { duplicateSelectedClip() },
-            onDeleteClip = { deleteSelectedClip() }
-        )
-
+        // 3. Interactive Timeline (Middle)
         TimelineView(
             project = project,
             currentPlayheadMs = playheadMs,
@@ -533,7 +657,41 @@ fun EditorStudioScreen() {
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.56f)
+                .weight(0.58f)
+        )
+
+        // 4. ACTION BAR DOCKED AT THE VERY BOTTOM OF THE PHONE SCREEN!
+        StudioActionBar(
+            hasSelection = selectedClipId != null,
+            canSplit = canSplit,
+            onDeselect = { selectedClipId = null },
+            onPickVideo = { videoPickerLauncher.launch("video/*") },
+            onPickImage = { imagePickerLauncher.launch("image/*") },
+            onAddText = { addTextClip() },
+            onSplit = { splitSelectedClip() },
+            onReplace = {
+                val selected = project.clips.find { it.id == selectedClipId }
+                if (selected?.mediaType == MediaType.VIDEO) {
+                    replacePickerLauncher.launch("video/*")
+                } else {
+                    replacePickerLauncher.launch("image/*")
+                }
+            },
+            onMoveUp = { moveSelectedClipUp() },
+            onMoveDown = { moveSelectedClipDown() },
+            onDuplicate = { duplicateSelectedClip() },
+            onDeleteClip = { deleteSelectedClip() },
+            onViewLogs = {
+                try {
+                    val logsDir = File(Environment.getExternalStorageDirectory(), "MenkuEditor/logs")
+                    val latestLog = logsDir.listFiles { f -> f.name.startsWith("session_") && f.name.endsWith(".txt") }
+                        ?.maxByOrNull { it.lastModified() }
+                    currentLogsText = latestLog?.readText() ?: "No log file found."
+                } catch (e: Exception) {
+                    currentLogsText = "Error reading log: ${e.message}"
+                }
+                showLogsDialog = true
+            }
         )
     }
 }
