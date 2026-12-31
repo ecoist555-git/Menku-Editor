@@ -36,7 +36,10 @@ import kotlin.math.hypot
 
 @Composable
 fun TransformTray(
-    selectedClip: Clip,
+    selectedClip: Clip?,
+    camera: VirtualCamera = VirtualCamera(),
+    cameraKeyframes: List<TransformKeyframe> = emptyList(),
+    isCameraMode: Boolean = false,
     playheadMs: Long,
     isSnappingEnabled: Boolean,
     onToggleSnapping: (Boolean) -> Unit,
@@ -46,7 +49,11 @@ fun TransformTray(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val t = selectedClip.transform
+    val curX = if (isCameraMode) camera.x else (selectedClip?.transform?.x ?: 0f)
+    val curY = if (isCameraMode) camera.y else (selectedClip?.transform?.y ?: 0f)
+    val curScale = if (isCameraMode) camera.zoom else (selectedClip?.transform?.scale ?: 1.0f)
+    val curRot = if (isCameraMode) camera.rotation else (selectedClip?.transform?.rotation ?: 0f)
+
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Transform, 1 = Motion Curve
 
     Column(
@@ -63,14 +70,14 @@ fun TransformTray(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = selectedClip.title,
-                color = Color.White,
+                text = if (isCameraMode) "2D Virtual Camera" else (selectedClip?.title ?: "Transform"),
+                color = if (isCameraMode) Color(0xFFFFB74D) else Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TrayTabPill(label = "Transform", isSelected = activeTab == 0) { activeTab = 0 }
+                TrayTabPill(label = if (isCameraMode) "Camera" else "Transform", isSelected = activeTab == 0) { activeTab = 0 }
                 Spacer(modifier = Modifier.width(4.dp))
                 TrayTabPill(label = "Curve", isSelected = activeTab == 1) { activeTab = 1 }
                 Spacer(modifier = Modifier.width(8.dp))
@@ -85,11 +92,11 @@ fun TransformTray(
         if (activeTab == 0) {
             // Position X Control
             TransformRow(
-                label = "Pos X",
-                value = t.x,
+                label = if (isCameraMode) "Cam X" else "Pos X",
+                value = curX,
                 valueRange = -400f..400f,
                 formatSuffix = "px",
-                onSliderChange = { onUpdateTransform(it - t.x, 0f, 0f, 0f) },
+                onSliderChange = { onUpdateTransform(it - curX, 0f, 0f, 0f) },
                 onReset = { onSetExactTransform(0f, null, null, null) },
                 onTextChange = { num -> onSetExactTransform(num, null, null, null) },
                 color = Color(0xFF03DAC5)
@@ -97,38 +104,41 @@ fun TransformTray(
 
             // Position Y Control
             TransformRow(
-                label = "Pos Y",
-                value = t.y,
+                label = if (isCameraMode) "Cam Y" else "Pos Y",
+                value = curY,
                 valueRange = -400f..400f,
                 formatSuffix = "px",
-                onSliderChange = { onUpdateTransform(0f, it - t.y, 0f, 0f) },
+                onSliderChange = { onUpdateTransform(0f, it - curY, 0f, 0f) },
                 onReset = { onSetExactTransform(null, 0f, null, null) },
                 onTextChange = { num -> onSetExactTransform(null, num, null, null) },
                 color = Color(0xFF03DAC5)
             )
 
-            // Scale Control
+            // Scale / Zoom Control
             TransformRow(
-                label = "Scale",
-                value = t.scale,
-                valueRange = 0.1f..3.0f,
+                label = if (isCameraMode) "Zoom" else "Scale",
+                value = curScale,
+                valueRange = if (isCameraMode) 0.25f..3.0f else 0.1f..3.0f,
                 formatSuffix = "x",
                 isDecimal = true,
-                onSliderChange = { onUpdateTransform(0f, 0f, it - t.scale, 0f) },
+                onSliderChange = { onUpdateTransform(0f, 0f, it - curScale, 0f) },
                 onReset = { onSetExactTransform(null, null, 1.0f, null) },
                 onTextChange = { num -> onSetExactTransform(null, null, num.coerceIn(0.1f, 3.5f), null) },
                 color = Color(0xFFFFB74D)
             )
 
-            // Rotation Control
+            // Rotation / Camera Tilt Control
             TransformRow(
-                label = "Rotate",
-                value = t.rotation,
-                valueRange = 0f..360f,
+                label = if (isCameraMode) "Tilt" else "Rotate",
+                value = curRot,
+                valueRange = if (isCameraMode) -180f..180f else 0f..360f,
                 formatSuffix = "°",
-                onSliderChange = { onUpdateTransform(0f, 0f, 0f, it - t.rotation) },
+                onSliderChange = { onUpdateTransform(0f, 0f, 0f, it - curRot) },
                 onReset = { onSetExactTransform(null, null, null, 0f) },
-                onTextChange = { num -> onSetExactTransform(null, null, null, (num % 360f)) },
+                onTextChange = { num ->
+                    val clamped = if (isCameraMode) num.coerceIn(-180f, 180f) else (num % 360f)
+                    onSetExactTransform(null, null, null, clamped)
+                },
                 color = Color(0xFFB388FF)
             )
 
@@ -148,9 +158,13 @@ fun TransformTray(
                 )
             }
         } else {
+            val keyframesSource = if (isCameraMode) cameraKeyframes else (selectedClip?.keyframes ?: emptyList())
+            val startOffsetMs = if (isCameraMode) 0L else (selectedClip?.timelineStartMs ?: 0L)
             MotionCurveEditor(
-                selectedClip = selectedClip,
+                keyframes = keyframesSource,
+                baseStartMs = startOffsetMs,
                 playheadMs = playheadMs,
+                isCameraMode = isCameraMode,
                 onUpdateKeyframeCurve = onUpdateKeyframeCurve
             )
         }
@@ -184,11 +198,13 @@ private fun TrayTabPill(
 
 @Composable
 private fun MotionCurveEditor(
-    selectedClip: Clip,
+    keyframes: List<TransformKeyframe>,
+    baseStartMs: Long,
     playheadMs: Long,
+    isCameraMode: Boolean,
     onUpdateKeyframeCurve: (keyframeId: String, easing: EasingCurve, p1x: Float, p1y: Float, p2x: Float, p2y: Float) -> Unit
 ) {
-    val sortedKfs = selectedClip.keyframes.sortedBy { it.timeOffsetMs }
+    val sortedKfs = keyframes.sortedBy { it.timeOffsetMs }
     if (sortedKfs.size < 2) {
         Box(
             modifier = Modifier
@@ -200,7 +216,11 @@ private fun MotionCurveEditor(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Add at least 2 keyframes (◇+) on this clip to shape motion curves between them.",
+                text = if (isCameraMode) {
+                    "Add at least 2 camera keyframes (◇+) along the timeline to shape camera curves."
+                } else {
+                    "Add at least 2 keyframes (◇+) on this clip to shape motion curves between them."
+                },
                 color = Color.Gray,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center
@@ -209,7 +229,7 @@ private fun MotionCurveEditor(
         return
     }
 
-    val relMs = playheadMs - selectedClip.timelineStartMs
+    val relMs = playheadMs - baseStartMs
     val idx = sortedKfs.indexOfLast { it.timeOffsetMs <= relMs }
     val segIndex = when {
         idx < 0 -> 0
@@ -227,7 +247,8 @@ private fun MotionCurveEditor(
     Text(
         text = String.format(
             Locale.US,
-            "Segment Kf #%d → Kf #%d (%.2fs → %.2fs)",
+            "%s Kf #%d → Kf #%d (%.2fs → %.2fs)",
+            if (isCameraMode) "Cam" else "Segment",
             segIndex + 1,
             segIndex + 2,
             k1.timeOffsetMs / 1000f,
@@ -463,87 +484,4 @@ private fun CubicBezierGraph(
         Text(
             text = if (keyframe.easing == EasingCurve.BOUNCE) {
                 "Procedural Bounce"
-            } else {
-                String.format(
-                    Locale.US,
-                    "P1(%.2f, %.2f)  P2(%.2f, %.2f)",
-                    keyframe.bezierP1X,
-                    keyframe.bezierP1Y,
-                    keyframe.bezierP2X,
-                    keyframe.bezierP2Y
-                )
-            },
-            color = Color.Gray,
-            fontSize = 9.sp,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-}
-
-@Composable
-private fun TransformRow(
-    label: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    formatSuffix: String,
-    isDecimal: Boolean = false,
-    onSliderChange: (Float) -> Unit,
-    onReset: () -> Unit,
-    onTextChange: (Float) -> Unit,
-    color: Color
-) {
-    val displayVal = if (isDecimal) {
-        String.format(Locale.US, "%.2f", value)
-    } else {
-        value.toInt().toString()
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(38.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(text = label, color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(42.dp))
-
-        Slider(
-            value = value,
-            onValueChange = onSliderChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
-            modifier = Modifier.weight(1f)
-        )
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        // Direct Editable Number Box
-        Box(
-            modifier = Modifier
-                .width(55.dp)
-                .height(24.dp)
-                .background(Color(0xFF222222), RoundedCornerShape(4.dp))
-                .border(0.5.dp, Color(0xFF333333), RoundedCornerShape(4.dp))
-                .padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            BasicTextField(
-                value = "$displayVal$formatSuffix",
-                onValueChange = { str ->
-                    val clean = str.replace(formatSuffix, "").trim()
-                    clean.toFloatOrNull()?.let { onTextChange(it) }
-                },
-                textStyle = TextStyle(color = Color.White, fontSize = 10.sp, textAlign = TextAlign.Center),
-                cursorBrush = SolidColor(Color(0xFF03DAC5)),
-                singleLine = true
-            )
-        }
-
-        // Reset Button
-        IconButton(onClick = onReset, modifier = Modifier.size(24.dp)) {
-            Icon(Icons.Default.Refresh, contentDescription = "Reset", tint = Color.Gray, modifier = Modifier.size(14.dp))
-        }
-    }
-}
+    
