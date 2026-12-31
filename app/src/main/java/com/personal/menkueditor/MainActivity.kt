@@ -47,6 +47,7 @@ private data class EditorSnapshot(
 private fun deepCopyProject(source: Project): Project {
     return source.copy(
         camera = source.camera.copy(),
+        cameraKeyframes = source.cameraKeyframes.map { it.copy() }.toMutableList(),
         tracks = source.tracks.map { it.copy() }.toMutableList(),
         clips = source.clips.map { clip ->
             clip.copy(
@@ -179,6 +180,8 @@ fun EditorStudioScreen() {
     var pendingTrackSwap by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showLogsDialog by remember { mutableStateOf(false) }
     var showTransformTray by remember { mutableStateOf(false) }
+    var isCameraMode by remember { mutableStateOf(false) }
+    var showCameraTray by remember { mutableStateOf(false) }
     var isSnappingEnabled by remember { mutableStateOf(true) }
     var exportStatusMessage by remember { mutableStateOf("") }
 
@@ -261,18 +264,15 @@ fun EditorStudioScreen() {
         val clipTimeMs = currentTimelineMs - clip.timelineStartMs
         val sortedKfs = clip.keyframes.sortedBy { it.timeOffsetMs }
 
-        // Before first keyframe
         if (clipTimeMs <= sortedKfs.first().timeOffsetMs) {
             val k = sortedKfs.first()
             return ClipTransform(k.x, k.y, k.scale, k.rotation, clip.transform.opacity)
         }
-        // After last keyframe
         if (clipTimeMs >= sortedKfs.last().timeOffsetMs) {
             val k = sortedKfs.last()
             return ClipTransform(k.x, k.y, k.scale, k.rotation, clip.transform.opacity)
         }
 
-        // Interpolate between two keyframes using active curve
         for (i in 0 until sortedKfs.size - 1) {
             val k1 = sortedKfs[i]
             val k2 = sortedKfs[i + 1]
@@ -299,22 +299,99 @@ fun EditorStudioScreen() {
         return clip.transform
     }
 
+    // Evaluates live animated 2D Virtual Camera taking camera keyframes into account!
+    fun getAnimatedCamera(proj: Project, currentTimelineMs: Long): VirtualCamera {
+        if (proj.cameraKeyframes.isEmpty()) return proj.camera
+
+        val sortedKfs = proj.cameraKeyframes.sortedBy { it.timeOffsetMs }
+
+        if (currentTimelineMs <= sortedKfs.first().timeOffsetMs) {
+            val k = sortedKfs.first()
+            return VirtualCamera(k.x, k.y, k.scale, k.rotation)
+        }
+        if (currentTimelineMs >= sortedKfs.last().timeOffsetMs) {
+            val k = sortedKfs.last()
+            return VirtualCamera(k.x, k.y, k.scale, k.rotation)
+        }
+
+        for (i in 0 until sortedKfs.size - 1) {
+            val k1 = sortedKfs[i]
+            val k2 = sortedKfs[i + 1]
+            if (currentTimelineMs in k1.timeOffsetMs..k2.timeOffsetMs) {
+                val span = (k2.timeOffsetMs - k1.timeOffsetMs).toFloat().coerceAtLeast(1f)
+                val fraction = (currentTimelineMs - k1.timeOffsetMs) / span
+                val curved = evaluateEasing(
+                    fraction = fraction,
+                    easing = k1.easing,
+                    p1x = k1.bezierP1X,
+                    p1y = k1.bezierP1Y,
+                    p2x = k1.bezierP2X,
+                    p2y = k1.bezierP2Y
+                )
+                return VirtualCamera(
+                    x = interpolateFloat(k1.x, k2.x, curved),
+                    y = interpolateFloat(k1.y, k2.y, curved),
+                    zoom = interpolateFloat(k1.scale, k2.scale, curved).coerceAtLeast(0.15f),
+                    rotation = interpolateFloat(k1.rotation, k2.rotation, curved)
+                )
+            }
+        }
+        return proj.camera
+    }
+
     val animatedSelectedClip = selectedClip?.let {
         it.copy(transform = getAnimatedTransform(it, playheadMs))
     }
+    val animatedCamera = getAnimatedCamera(project, playheadMs)
 
-    // Keyframe states for the transport button
-    val canKeyframe = selectedClip != null &&
-        playheadMs >= selectedClip.timelineStartMs &&
-        playheadMs <= (selectedClip.timelineStartMs + selectedClip.durationMs)
+    // Keyframe states for the transport button (targets Camera in Camera Mode, else Selected Clip)
+    val canKeyframe = if (isCameraMode) {
+        true
+    } else {
+        selectedClip != null &&
+            playheadMs >= selectedClip.timelineStartMs &&
+            playheadMs <= (selectedClip.timelineStartMs + selectedClip.durationMs)
+    }
 
     val relativePlayheadMs = selectedClip?.let { playheadMs - it.timelineStartMs } ?: 0L
     val existingKeyframe = selectedClip?.keyframes?.find {
-        kotlin.math.abs(it.timeOffsetMs - relativePlayheadMs) <= 60L // within 60ms threshold
+        kotlin.math.abs(it.timeOffsetMs - relativePlayheadMs) <= 60L
     }
+    val existingCameraKeyframe = project.cameraKeyframes.find {
+        kotlin.math.abs(it.timeOffsetMs - playheadMs) <= 60L
+    }
+    val hasKeyframeAtPlayhead = if (isCameraMode) existingCameraKeyframe != null else existingKeyframe != null
 
-    // TOGGLE KEYFRAME (Add or Remove at Playhead)
+    // TOGGLE KEYFRAME (Add or Remove at Playhead for Clip or 2D Virtual Camera)
     fun toggleKeyframeAtPlayhead() {
+        if (isCameraMode) {
+            pushUndoSnapshot()
+            val currentPlayhead = playheadMs.coerceIn(0L, project.durationMs)
+            val activeCamKf = project.cameraKeyframes.find {
+                kotlin.math.abs(it.timeOffsetMs - currentPlayhead) <= 60L
+            }
+            val updatedCamKfs = project.cameraKeyframes.map { it.copy() }.toMutableList()
+
+            if (activeCamKf != null) {
+                updatedCamKfs.removeAll { it.id == activeCamKf.id }
+                AppLogger.log("CAMERA_KF", "Removed camera keyframe at ${currentPlayhead}ms")
+            } else {
+                val curCam = getAnimatedCamera(project, currentPlayhead)
+                updatedCamKfs.add(
+                    TransformKeyframe(
+                        timeOffsetMs = currentPlayhead,
+                        x = curCam.x,
+                        y = curCam.y,
+                        scale = curCam.zoom,
+                        rotation = curCam.rotation
+                    )
+                )
+                AppLogger.log("CAMERA_KF", "Added camera keyframe at ${currentPlayhead}ms (Zoom: ${curCam.zoom}x, Tilt: ${curCam.rotation}°)")
+            }
+            project = project.copy(cameraKeyframes = updatedCamKfs)
+            return
+        }
+
         val clip = project.clips.find { it.id == selectedClipId } ?: return
         pushUndoSnapshot()
 
@@ -326,11 +403,9 @@ fun EditorStudioScreen() {
         val updatedKfs = clip.keyframes.map { it.copy() }.toMutableList()
 
         if (activeKf != null) {
-            // Remove existing keyframe
             updatedKfs.removeAll { it.id == activeKf.id }
             AppLogger.log("KEYFRAME", "Removed keyframe at ${currentOffset}ms on '${clip.title}'")
         } else {
-            // Add new keyframe with current transform values!
             val currentT = getAnimatedTransform(clip, currentPlayhead)
             updatedKfs.add(
                 TransformKeyframe(
@@ -358,6 +433,23 @@ fun EditorStudioScreen() {
         p2x: Float,
         p2y: Float
     ) {
+        if (isCameraMode) {
+            pushUndoSnapshot(isContinuous = true)
+            val updatedCamKfs = project.cameraKeyframes.map { kf ->
+                if (kf.id == keyframeId) {
+                    kf.copy(
+                        easing = easing,
+                        bezierP1X = p1x,
+                        bezierP1Y = p1y,
+                        bezierP2X = p2x,
+                        bezierP2Y = p2y
+                    )
+                } else kf
+            }.toMutableList()
+            project = project.copy(cameraKeyframes = updatedCamKfs)
+            return
+        }
+
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         pushUndoSnapshot(isContinuous = true)
 
@@ -528,6 +620,8 @@ fun EditorStudioScreen() {
         updatedClips.add(newClip)
         val newDuration = maxOf(project.durationMs + insertDurationMs, insertEndMs + 2000L)
         selectedClipId = newClip.id
+        isCameraMode = false
+        showCameraTray = false
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
@@ -779,7 +873,7 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
-    // Live Transform Modifier (Always reads live project state; updates Keyframe if one exists at playhead!)
+    // Live Clip Transform Modifier
     fun onUpdateTransform(deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
         pushUndoSnapshot(isContinuous = true)
@@ -844,6 +938,59 @@ fun EditorStudioScreen() {
             } else clip
         }
         project = project.copy(clips = updatedClips.toMutableList())
+    }
+
+    // Live 2D Virtual Camera Modifiers
+    fun onUpdateCamera(deltaX: Float, deltaY: Float, deltaZoom: Float, deltaRot: Float) {
+        pushUndoSnapshot(isContinuous = true)
+
+        val currentPlayhead = playheadMs
+        val curCam = getAnimatedCamera(project, currentPlayhead)
+        val activeCamKf = project.cameraKeyframes.find {
+            kotlin.math.abs(it.timeOffsetMs - currentPlayhead) <= 60L
+        }
+
+        var newX = curCam.x + deltaX
+        var newY = curCam.y + deltaY
+        if (isSnappingEnabled) {
+            if (kotlin.math.abs(newX) < 12f) newX = 0f
+            if (kotlin.math.abs(newY) < 12f) newY = 0f
+        }
+        val newZoom = (curCam.zoom + deltaZoom).coerceIn(0.25f, 3.0f)
+        val newRot = (curCam.rotation + deltaRot).coerceIn(-180f, 180f)
+
+        if (activeCamKf != null) {
+            val updatedKfs = project.cameraKeyframes.map { kf ->
+                if (kf.id == activeCamKf.id) kf.copy(x = newX, y = newY, scale = newZoom, rotation = newRot) else kf
+            }.toMutableList()
+            project = project.copy(cameraKeyframes = updatedKfs)
+        } else {
+            project = project.copy(camera = VirtualCamera(newX, newY, newZoom, newRot))
+        }
+    }
+
+    fun onSetExactCamera(x: Float?, y: Float?, zoom: Float?, rot: Float?) {
+        pushUndoSnapshot(isContinuous = true)
+
+        val currentPlayhead = playheadMs
+        val curCam = getAnimatedCamera(project, currentPlayhead)
+        val activeCamKf = project.cameraKeyframes.find {
+            kotlin.math.abs(it.timeOffsetMs - currentPlayhead) <= 60L
+        }
+
+        val newX = x ?: curCam.x
+        val newY = y ?: curCam.y
+        val newZoom = (zoom ?: curCam.zoom).coerceIn(0.25f, 3.0f)
+        val newRot = (rot ?: curCam.rotation).coerceIn(-180f, 180f)
+
+        if (activeCamKf != null) {
+            val updatedKfs = project.cameraKeyframes.map { kf ->
+                if (kf.id == activeCamKf.id) kf.copy(x = newX, y = newY, scale = newZoom, rotation = newRot) else kf
+            }.toMutableList()
+            project = project.copy(cameraKeyframes = updatedKfs)
+        } else {
+            project = project.copy(camera = VirtualCamera(newX, newY, newZoom, newRot))
+        }
     }
 
     val canSplit = selectedClip != null &&
@@ -944,13 +1091,16 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas (Displays Live Animated Keyframe Movement!)
+        // 1. 16:9 Canvas (With 2D Virtual Camera View Matrix + Live Keyframe Motion!)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             activeVideoClip = activeVideoClip,
             selectedClip = animatedSelectedClip,
+            camera = animatedCamera,
+            isCameraMode = isCameraMode,
             isSnappingEnabled = isSnappingEnabled,
             onUpdateTransform = { dx, dy, ds, dr -> onUpdateTransform(dx, dy, ds, dr) },
+            onUpdateCamera = { dx, dy, dz, dr -> onUpdateCamera(dx, dy, dz, dr) },
             modifier = Modifier.weight(0.42f)
         )
 
@@ -961,7 +1111,7 @@ fun EditorStudioScreen() {
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty(),
             canKeyframe = canKeyframe,
-            hasKeyframeAtPlayhead = existingKeyframe != null,
+            hasKeyframeAtPlayhead = hasKeyframeAtPlayhead,
             onUndo = { performUndo() },
             onRedo = { performRedo() },
             onToggleKeyframe = { toggleKeyframeAtPlayhead() },
@@ -990,10 +1140,30 @@ fun EditorStudioScreen() {
             }
         )
 
-        // 3. Middle Area: Docked TransformTray or TimelineView
-        if (showTransformTray && selectedClip != null) {
+        // 3. Middle Area: Docked Camera/Transform Tray or TimelineView
+        if (isCameraMode && showCameraTray) {
+            TransformTray(
+                selectedClip = null,
+                camera = animatedCamera,
+                cameraKeyframes = project.cameraKeyframes,
+                isCameraMode = true,
+                playheadMs = playheadMs,
+                isSnappingEnabled = isSnappingEnabled,
+                onToggleSnapping = { isSnappingEnabled = it },
+                onUpdateTransform = { dx, dy, dz, dr -> onUpdateCamera(dx, dy, dz, dr) },
+                onSetExactTransform = { x, y, z, r -> onSetExactCamera(x, y, z, r) },
+                onUpdateKeyframeCurve = { id, easing, p1x, p1y, p2x, p2y ->
+                    onUpdateKeyframeCurve(id, easing, p1x, p1y, p2x, p2y)
+                },
+                onClose = { showCameraTray = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.58f)
+            )
+        } else if (showTransformTray && selectedClip != null) {
             TransformTray(
                 selectedClip = animatedSelectedClip ?: selectedClip,
+                isCameraMode = false,
                 playheadMs = playheadMs,
                 isSnappingEnabled = isSnappingEnabled,
                 onToggleSnapping = { isSnappingEnabled = it },
@@ -1027,6 +1197,8 @@ fun EditorStudioScreen() {
                     selectedClipId = clipId
                     val clip = project.clips.find { it.id == clipId }
                     if (clip != null) {
+                        isCameraMode = false
+                        showCameraTray = false
                         selectedTrackId = clip.trackId
                         AppLogger.log("SELECTION", "Selected clip: '${clip.title}' on ${clip.trackId}")
                     }
@@ -1051,6 +1223,8 @@ fun EditorStudioScreen() {
         StudioActionBar(
             hasSelection = selectedClipId != null,
             canSplit = canSplit,
+            isCameraMode = isCameraMode,
+            isCameraTrayOpen = showCameraTray,
             onDeselect = {
                 selectedClipId = null
                 showTransformTray = false
@@ -1058,6 +1232,27 @@ fun EditorStudioScreen() {
             onPickVideo = { videoPickerLauncher.launch("video/*") },
             onPickImage = { imagePickerLauncher.launch("image/*") },
             onAddText = { addTextClip() },
+            onEnterCamera = {
+                selectedClipId = null
+                showTransformTray = false
+                isCameraMode = true
+                showCameraTray = true
+                AppLogger.log("CAMERA", "Entered 2D Virtual Camera mode")
+            },
+            onExitCamera = {
+                isCameraMode = false
+                showCameraTray = false
+                AppLogger.log("CAMERA", "Exited 2D Virtual Camera mode")
+            },
+            onToggleCameraTray = { showCameraTray = !showCameraTray },
+            onResetCamera = {
+                pushUndoSnapshot()
+                project = project.copy(
+                    camera = VirtualCamera(),
+                    cameraKeyframes = mutableListOf()
+                )
+                AppLogger.log("CAMERA", "Reset 2D Virtual Camera & cleared camera keyframes")
+            },
             onSplit = { splitSelectedClip() },
             onTransform = { showTransformTray = !showTransformTray },
             onReplace = {
