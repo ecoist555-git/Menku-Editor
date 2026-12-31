@@ -96,7 +96,7 @@ fun evaluateEasing(
 // Stores animation state at an exact point in time
 data class TransformKeyframe(
     val id: String = UUID.randomUUID().toString(),
-    var timeOffsetMs: Long, // Milliseconds from the start of the clip!
+    var timeOffsetMs: Long, // Milliseconds from the start of the clip (or timeline start for Camera)!
     var x: Float,
     var y: Float,
     var scale: Float,
@@ -173,6 +173,7 @@ data class Project(
     var fps: Int = 30,
     var durationMs: Long = 15000L,
     var camera: VirtualCamera = VirtualCamera(),
+    var cameraKeyframes: MutableList<TransformKeyframe> = mutableListOf(),
     var tracks: MutableList<Track> = mutableListOf(),
     var clips: MutableList<Clip> = mutableListOf()
 )
