@@ -108,14 +108,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// Interpolates float between two values with smooth ease-in-out curve
-fun interpolateFloat(start: Float, end: Float, fraction: Float, easing: EasingCurve): Float {
-    val curvedFraction = when (easing) {
-        EasingCurve.LINEAR -> fraction
-        EasingCurve.EASE_IN_OUT -> {
-            if (fraction < 0.5f) 2f * fraction * fraction else 1f - (-2f * fraction + 2f) * (-2f * fraction + 2f) / 2f
-        }
-    }
+fun interpolateFloat(start: Float, end: Float, curvedFraction: Float): Float {
     return start + (end - start) * curvedFraction
 }
 
@@ -261,7 +254,7 @@ fun EditorStudioScreen() {
 
     val selectedClip = project.clips.find { it.id == selectedClipId }
 
-    // Evaluates live animated transform taking keyframes into account!
+    // Evaluates live animated transform taking keyframes & custom motion curves into account!
     fun getAnimatedTransform(clip: Clip, currentTimelineMs: Long): ClipTransform {
         if (clip.keyframes.isEmpty()) return clip.transform
 
@@ -279,18 +272,26 @@ fun EditorStudioScreen() {
             return ClipTransform(k.x, k.y, k.scale, k.rotation, clip.transform.opacity)
         }
 
-        // Interpolate between two keyframes
+        // Interpolate between two keyframes using active curve
         for (i in 0 until sortedKfs.size - 1) {
             val k1 = sortedKfs[i]
             val k2 = sortedKfs[i + 1]
             if (clipTimeMs in k1.timeOffsetMs..k2.timeOffsetMs) {
                 val span = (k2.timeOffsetMs - k1.timeOffsetMs).toFloat().coerceAtLeast(1f)
                 val fraction = (clipTimeMs - k1.timeOffsetMs) / span
+                val curved = evaluateEasing(
+                    fraction = fraction,
+                    easing = k1.easing,
+                    p1x = k1.bezierP1X,
+                    p1y = k1.bezierP1Y,
+                    p2x = k1.bezierP2X,
+                    p2y = k1.bezierP2Y
+                )
                 return ClipTransform(
-                    x = interpolateFloat(k1.x, k2.x, fraction, k1.easing),
-                    y = interpolateFloat(k1.y, k2.y, fraction, k1.easing),
-                    scale = interpolateFloat(k1.scale, k2.scale, fraction, k1.easing),
-                    rotation = interpolateFloat(k1.rotation, k2.rotation, fraction, k1.easing),
+                    x = interpolateFloat(k1.x, k2.x, curved),
+                    y = interpolateFloat(k1.y, k2.y, curved),
+                    scale = interpolateFloat(k1.scale, k2.scale, curved).coerceAtLeast(0.05f),
+                    rotation = interpolateFloat(k1.rotation, k2.rotation, curved),
                     opacity = clip.transform.opacity
                 )
             }
@@ -346,6 +347,37 @@ fun EditorStudioScreen() {
         val updatedClips = project.clips.map {
             if (it.id == clip.id) it.copy(keyframes = updatedKfs) else it
         }.toMutableList()
+        project = project.copy(clips = updatedClips)
+    }
+
+    fun onUpdateKeyframeCurve(
+        keyframeId: String,
+        easing: EasingCurve,
+        p1x: Float,
+        p1y: Float,
+        p2x: Float,
+        p2y: Float
+    ) {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        pushUndoSnapshot(isContinuous = true)
+
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == selected.id) {
+                val updatedKfs = clip.keyframes.map { kf ->
+                    if (kf.id == keyframeId) {
+                        kf.copy(
+                            easing = easing,
+                            bezierP1X = p1x,
+                            bezierP1Y = p1y,
+                            bezierP2X = p2x,
+                            bezierP2Y = p2y
+                        )
+                    } else kf
+                }.toMutableList()
+                clip.copy(keyframes = updatedKfs)
+            } else clip
+        }.toMutableList()
+
         project = project.copy(clips = updatedClips)
     }
 
@@ -962,10 +994,14 @@ fun EditorStudioScreen() {
         if (showTransformTray && selectedClip != null) {
             TransformTray(
                 selectedClip = animatedSelectedClip ?: selectedClip,
+                playheadMs = playheadMs,
                 isSnappingEnabled = isSnappingEnabled,
                 onToggleSnapping = { isSnappingEnabled = it },
                 onUpdateTransform = { dx, dy, ds, dr -> onUpdateTransform(dx, dy, ds, dr) },
                 onSetExactTransform = { x, y, s, r -> onSetExactTransform(x, y, s, r) },
+                onUpdateKeyframeCurve = { id, easing, p1x, p1y, p2x, p2y ->
+                    onUpdateKeyframeCurve(id, easing, p1x, p1y, p2x, p2y)
+                },
                 onClose = { showTransformTray = false },
                 modifier = Modifier
                     .fillMaxWidth()
