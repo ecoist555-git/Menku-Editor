@@ -23,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -478,8 +479,6 @@ fun TrackLane(
                             }
                         )
                     }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     text = clip.title,
@@ -487,8 +486,33 @@ fun TrackLane(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 6.dp, end = 6.dp, top = 5.dp)
                 )
+
+                // Keyframe Visual Diamonds rendered at exact clip timestamps
+                val diamondSize = 8.dp
+                val maxOffsetDp = (clipWidthDp - diamondSize - 4.dp).coerceAtLeast(2.dp)
+                clip.keyframes
+                    .filter { it.timeOffsetMs in 0L..clip.durationMs }
+                    .forEach { kf ->
+                        val kfCenterDp = with(density) { (kf.timeOffsetMs * pxPerMs).toDp() }
+                        val clampedX = (kfCenterDp - (diamondSize / 2)).coerceIn(2.dp, maxOffsetDp)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .offset(x = clampedX, y = (-4).dp)
+                                .size(diamondSize)
+                                .rotate(45f)
+                                .background(Color(0xFF03DAC5))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) Color.White else Color(0xFF101010)
+                                )
+                        )
+                    }
             }
         }
     }
