@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Diamond
@@ -24,8 +26,12 @@ import java.util.Locale
 fun StudioTransportBar(
     playheadMs: Long,
     isPlaying: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
     canKeyframe: Boolean,
     hasKeyframeAtPlayhead: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onToggleKeyframe: () -> Unit,
     onTogglePlay: () -> Unit,
     onAddTrack: () -> Unit,
@@ -40,12 +46,42 @@ fun StudioTransportBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Exit Button
-        IconButton(
-            onClick = onExit,
-            modifier = Modifier.size(28.dp)
-        ) {
-            Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color(0xFFE57373), modifier = Modifier.size(18.dp))
+        // Left Controls: Exit + Undo / Redo
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onExit,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color(0xFFE57373), modifier = Modifier.size(18.dp))
+            }
+
+            Spacer(modifier = Modifier.width(2.dp))
+
+            IconButton(
+                onClick = onUndo,
+                enabled = canUndo,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = "Undo",
+                    tint = if (canUndo) Color.White else Color.DarkGray,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onRedo,
+                enabled = canRedo,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = "Redo",
+                    tint = if (canRedo) Color.White else Color.DarkGray,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
 
         // Center Transport: Timecode + Play Button + Keyframe Diamond!
@@ -59,7 +95,7 @@ fun StudioTransportBar(
                 fontWeight = FontWeight.Bold
             )
 
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
             // Play / Pause Button
             IconButton(
@@ -76,13 +112,13 @@ fun StudioTransportBar(
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
             // Keyframe Diamond Button
             IconButton(
                 onClick = onToggleKeyframe,
                 enabled = canKeyframe,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 if (hasKeyframeAtPlayhead) {
                     Icon(
