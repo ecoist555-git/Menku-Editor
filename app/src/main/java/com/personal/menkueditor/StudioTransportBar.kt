@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -77,14 +78,13 @@ fun StudioTransportBar(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // KEYFRAME DIAMOND BUTTON (PowerDirector Style!)
+            // Keyframe Diamond Button
             IconButton(
                 onClick = onToggleKeyframe,
                 enabled = canKeyframe,
                 modifier = Modifier.size(32.dp)
             ) {
                 if (hasKeyframeAtPlayhead) {
-                    // Solid Diamond = Keyframe exists! Tap to remove
                     Icon(
                         Icons.Default.Diamond,
                         contentDescription = "Remove Keyframe",
@@ -92,7 +92,6 @@ fun StudioTransportBar(
                         modifier = Modifier.size(22.dp)
                     )
                 } else {
-                    // Outlined Diamond = Tap to add keyframe!
                     Icon(
                         Icons.Outlined.Diamond,
                         contentDescription = "Add Keyframe",
