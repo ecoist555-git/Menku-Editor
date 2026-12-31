@@ -222,17 +222,21 @@ fun EditorStudioScreen() {
 
     // TOGGLE KEYFRAME (Add or Remove at Playhead)
     fun toggleKeyframeAtPlayhead() {
-        val clip = selectedClip ?: return
-        val currentOffset = (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.durationMs)
+        val clip = project.clips.find { it.id == selectedClipId } ?: return
+        val currentPlayhead = playheadMs
+        val currentOffset = (currentPlayhead - clip.timelineStartMs).coerceIn(0L, clip.durationMs)
+        val activeKf = clip.keyframes.find {
+            kotlin.math.abs(it.timeOffsetMs - (currentPlayhead - clip.timelineStartMs)) <= 60L
+        }
         val updatedKfs = clip.keyframes.toMutableList()
 
-        if (existingKeyframe != null) {
+        if (activeKf != null) {
             // Remove existing keyframe
-            updatedKfs.removeAll { it.id == existingKeyframe.id }
+            updatedKfs.removeAll { it.id == activeKf.id }
             AppLogger.log("KEYFRAME", "Removed keyframe at ${currentOffset}ms on '${clip.title}'")
         } else {
             // Add new keyframe with current transform values!
-            val currentT = getAnimatedTransform(clip, playheadMs)
+            val currentT = getAnimatedTransform(clip, currentPlayhead)
             updatedKfs.add(
                 TransformKeyframe(
                     timeOffsetMs = currentOffset,
@@ -602,10 +606,15 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
-    // Live Transform Modifier (Updates Keyframe if one exists at playhead!)
+    // Live Transform Modifier (Always reads live project state; updates Keyframe if one exists at playhead!)
     fun onUpdateTransform(deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) {
-        val selected = selectedClip ?: return
-        val currentT = getAnimatedTransform(selected, playheadMs)
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val currentPlayhead = playheadMs
+        val currentT = getAnimatedTransform(selected, currentPlayhead)
+        val relTimeMs = currentPlayhead - selected.timelineStartMs
+        val activeKeyframe = selected.keyframes.find {
+            kotlin.math.abs(it.timeOffsetMs - relTimeMs) <= 60L
+        }
 
         var newX = currentT.x + deltaX
         var newY = currentT.y + deltaY
@@ -618,9 +627,9 @@ fun EditorStudioScreen() {
 
         val updatedClips = project.clips.map { clip ->
             if (clip.id == selected.id) {
-                if (existingKeyframe != null) {
+                if (activeKeyframe != null) {
                     val updatedKfs = clip.keyframes.map { kf ->
-                        if (kf.id == existingKeyframe.id) kf.copy(x = newX, y = newY, scale = newScale, rotation = newRot) else kf
+                        if (kf.id == activeKeyframe.id) kf.copy(x = newX, y = newY, scale = newScale, rotation = newRot) else kf
                     }.toMutableList()
                     clip.copy(keyframes = updatedKfs)
                 } else {
@@ -632,8 +641,13 @@ fun EditorStudioScreen() {
     }
 
     fun onSetExactTransform(x: Float?, y: Float?, scale: Float?, rot: Float?) {
-        val selected = selectedClip ?: return
-        val currentT = getAnimatedTransform(selected, playheadMs)
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val currentPlayhead = playheadMs
+        val currentT = getAnimatedTransform(selected, currentPlayhead)
+        val relTimeMs = currentPlayhead - selected.timelineStartMs
+        val activeKeyframe = selected.keyframes.find {
+            kotlin.math.abs(it.timeOffsetMs - relTimeMs) <= 60L
+        }
 
         val newX = x ?: currentT.x
         val newY = y ?: currentT.y
@@ -642,9 +656,9 @@ fun EditorStudioScreen() {
 
         val updatedClips = project.clips.map { clip ->
             if (clip.id == selected.id) {
-                if (existingKeyframe != null) {
+                if (activeKeyframe != null) {
                     val updatedKfs = clip.keyframes.map { kf ->
-                        if (kf.id == existingKeyframe.id) kf.copy(x = newX, y = newY, scale = newScale, rotation = newRot) else kf
+                        if (kf.id == activeKeyframe.id) kf.copy(x = newX, y = newY, scale = newScale, rotation = newRot) else kf
                     }.toMutableList()
                     clip.copy(keyframes = updatedKfs)
                 } else {
@@ -758,6 +772,7 @@ fun EditorStudioScreen() {
             exoPlayer = exoPlayer,
             activeVideoClip = activeVideoClip,
             selectedClip = animatedSelectedClip,
+            isSnappingEnabled = isSnappingEnabled,
             onUpdateTransform = { dx, dy, ds, dr -> onUpdateTransform(dx, dy, ds, dr) },
             modifier = Modifier.weight(0.42f)
         )
