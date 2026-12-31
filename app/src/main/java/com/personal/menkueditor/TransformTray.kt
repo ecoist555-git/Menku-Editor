@@ -1,7 +1,11 @@
 package com.personal.menkueditor
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,26 +18,36 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlin.math.hypot
 
 @Composable
 fun TransformTray(
     selectedClip: Clip,
+    playheadMs: Long,
     isSnappingEnabled: Boolean,
     onToggleSnapping: (Boolean) -> Unit,
     onUpdateTransform: (deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) -> Unit,
     onSetExactTransform: (x: Float?, y: Float?, scale: Float?, rot: Float?) -> Unit,
+    onUpdateKeyframeCurve: (keyframeId: String, easing: EasingCurve, p1x: Float, p1y: Float, p2x: Float, p2y: Float) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val t = selectedClip.transform
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Transform, 1 = Motion Curve
 
     Column(
         modifier = modifier
@@ -42,89 +56,429 @@ fun TransformTray(
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        // Tray Header
+        // Tray Header with Mode Tabs
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Transform: ${selectedClip.title}",
+                text = selectedClip.title,
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
-            IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Done", tint = Color(0xFF03DAC5))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TrayTabPill(label = "Transform", isSelected = activeTab == 0) { activeTab = 0 }
+                Spacer(modifier = Modifier.width(4.dp))
+                TrayTabPill(label = "Curve", isSelected = activeTab == 1) { activeTab = 1 }
+                Spacer(modifier = Modifier.width(8.dp))
+                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Done", tint = Color(0xFF03DAC5))
+                }
             }
         }
 
         Divider(color = Color(0xFF262626), thickness = 1.dp, modifier = Modifier.padding(vertical = 4.dp))
 
-        // Position X Control
-        TransformRow(
-            label = "Pos X",
-            value = t.x,
-            valueRange = -400f..400f,
-            formatSuffix = "px",
-            onSliderChange = { onUpdateTransform(it - t.x, 0f, 0f, 0f) },
-            onReset = { onSetExactTransform(0f, null, null, null) },
-            onTextChange = { num -> onSetExactTransform(num, null, null, null) },
-            color = Color(0xFF03DAC5)
-        )
+        if (activeTab == 0) {
+            // Position X Control
+            TransformRow(
+                label = "Pos X",
+                value = t.x,
+                valueRange = -400f..400f,
+                formatSuffix = "px",
+                onSliderChange = { onUpdateTransform(it - t.x, 0f, 0f, 0f) },
+                onReset = { onSetExactTransform(0f, null, null, null) },
+                onTextChange = { num -> onSetExactTransform(num, null, null, null) },
+                color = Color(0xFF03DAC5)
+            )
 
-        // Position Y Control
-        TransformRow(
-            label = "Pos Y",
-            value = t.y,
-            valueRange = -400f..400f,
-            formatSuffix = "px",
-            onSliderChange = { onUpdateTransform(0f, it - t.y, 0f, 0f) },
-            onReset = { onSetExactTransform(null, 0f, null, null) },
-            onTextChange = { num -> onSetExactTransform(null, num, null, null) },
-            color = Color(0xFF03DAC5)
-        )
+            // Position Y Control
+            TransformRow(
+                label = "Pos Y",
+                value = t.y,
+                valueRange = -400f..400f,
+                formatSuffix = "px",
+                onSliderChange = { onUpdateTransform(0f, it - t.y, 0f, 0f) },
+                onReset = { onSetExactTransform(null, 0f, null, null) },
+                onTextChange = { num -> onSetExactTransform(null, num, null, null) },
+                color = Color(0xFF03DAC5)
+            )
 
-        // Scale Control
-        TransformRow(
-            label = "Scale",
-            value = t.scale,
-            valueRange = 0.1f..3.0f,
-            formatSuffix = "x",
-            isDecimal = true,
-            onSliderChange = { onUpdateTransform(0f, 0f, it - t.scale, 0f) },
-            onReset = { onSetExactTransform(null, null, 1.0f, null) },
-            onTextChange = { num -> onSetExactTransform(null, null, num.coerceIn(0.1f, 3.5f), null) },
-            color = Color(0xFFFFB74D)
-        )
+            // Scale Control
+            TransformRow(
+                label = "Scale",
+                value = t.scale,
+                valueRange = 0.1f..3.0f,
+                formatSuffix = "x",
+                isDecimal = true,
+                onSliderChange = { onUpdateTransform(0f, 0f, it - t.scale, 0f) },
+                onReset = { onSetExactTransform(null, null, 1.0f, null) },
+                onTextChange = { num -> onSetExactTransform(null, null, num.coerceIn(0.1f, 3.5f), null) },
+                color = Color(0xFFFFB74D)
+            )
 
-        // Rotation Control
-        TransformRow(
-            label = "Rotate",
-            value = t.rotation,
-            valueRange = 0f..360f,
-            formatSuffix = "°",
-            onSliderChange = { onUpdateTransform(0f, 0f, 0f, it - t.rotation) },
-            onReset = { onSetExactTransform(null, null, null, 0f) },
-            onTextChange = { num -> onSetExactTransform(null, null, null, (num % 360f)) },
-            color = Color(0xFFB388FF)
-        )
+            // Rotation Control
+            TransformRow(
+                label = "Rotate",
+                value = t.rotation,
+                valueRange = 0f..360f,
+                formatSuffix = "°",
+                onSliderChange = { onUpdateTransform(0f, 0f, 0f, it - t.rotation) },
+                onReset = { onSetExactTransform(null, null, null, 0f) },
+                onTextChange = { num -> onSetExactTransform(null, null, null, (num % 360f)) },
+                color = Color(0xFFB388FF)
+            )
 
-        // Center Magnet Snapping Toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Center Magnet Snapping", color = Color.LightGray, fontSize = 11.sp)
-            Switch(
-                checked = isSnappingEnabled,
-                onCheckedChange = onToggleSnapping,
-                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF03DAC5))
+            // Center Magnet Snapping Toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Center Magnet Snapping", color = Color.LightGray, fontSize = 11.sp)
+                Switch(
+                    checked = isSnappingEnabled,
+                    onCheckedChange = onToggleSnapping,
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF03DAC5))
+                )
+            }
+        } else {
+            MotionCurveEditor(
+                selectedClip = selectedClip,
+                playheadMs = playheadMs,
+                onUpdateKeyframeCurve = onUpdateKeyframeCurve
             )
         }
+    }
+}
+
+@Composable
+private fun TrayTabPill(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .background(
+                if (isSelected) Color(0xFF03DAC5) else Color(0xFF262626),
+                RoundedCornerShape(12.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (isSelected) Color.Black else Color.LightGray,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun MotionCurveEditor(
+    selectedClip: Clip,
+    playheadMs: Long,
+    onUpdateKeyframeCurve: (keyframeId: String, easing: EasingCurve, p1x: Float, p1y: Float, p2x: Float, p2y: Float) -> Unit
+) {
+    val sortedKfs = selectedClip.keyframes.sortedBy { it.timeOffsetMs }
+    if (sortedKfs.size < 2) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .background(Color(0xFF101010), RoundedCornerShape(8.dp))
+                .border(0.5.dp, Color(0xFF2A2A2A), RoundedCornerShape(8.dp))
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Add at least 2 keyframes (◇+) on this clip to shape motion curves between them.",
+                color = Color.Gray,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+
+    val relMs = playheadMs - selectedClip.timelineStartMs
+    val idx = sortedKfs.indexOfLast { it.timeOffsetMs <= relMs }
+    val segIndex = when {
+        idx < 0 -> 0
+        idx >= sortedKfs.size - 1 -> sortedKfs.size - 2
+        else -> idx
+    }
+    val k1 = sortedKfs[segIndex]
+    val k2 = sortedKfs[segIndex + 1]
+
+    val segmentFraction = if (relMs in k1.timeOffsetMs..k2.timeOffsetMs) {
+        val span = (k2.timeOffsetMs - k1.timeOffsetMs).toFloat().coerceAtLeast(1f)
+        ((relMs - k1.timeOffsetMs) / span).coerceIn(0f, 1f)
+    } else null
+
+    Text(
+        text = String.format(
+            Locale.US,
+            "Segment Kf #%d → Kf #%d (%.2fs → %.2fs)",
+            segIndex + 1,
+            segIndex + 2,
+            k1.timeOffsetMs / 1000f,
+            k2.timeOffsetMs / 1000f
+        ),
+        color = Color(0xFF80CBC4),
+        fontSize = 10.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(bottom = 6.dp)
+    )
+
+    // Curve Preset Selector Chips
+    val presets = listOf(
+        EasingCurve.LINEAR to "Linear",
+        EasingCurve.EASE_IN to "Ease In",
+        EasingCurve.EASE_OUT to "Ease Out",
+        EasingCurve.EASE_IN_OUT to "In-Out",
+        EasingCurve.OVERSHOOT to "Spring",
+        EasingCurve.BOUNCE to "Bounce",
+        EasingCurve.CUSTOM_BEZIER to "Custom"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        presets.forEach { (curve, label) ->
+            val selected = k1.easing == curve
+            Box(
+                modifier = Modifier
+                    .background(
+                        if (selected) Color(0xFF03DAC5) else Color(0xFF242424),
+                        RoundedCornerShape(6.dp)
+                    )
+                    .border(
+                        0.5.dp,
+                        if (selected) Color(0xFF03DAC5) else Color(0xFF3A3A3A),
+                        RoundedCornerShape(6.dp)
+                    )
+                    .clickable {
+                        val pts = presetBezierPoints(curve)
+                        onUpdateKeyframeCurve(k1.id, curve, pts[0], pts[1], pts[2], pts[3])
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) Color.Black else Color.LightGray,
+                    fontSize = 10.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+
+    // Visual Interactive Cubic Bezier Curve Graph
+    CubicBezierGraph(
+        keyframe = k1,
+        playheadFraction = segmentFraction,
+        onDragHandle = { p1x, p1y, p2x, p2y ->
+            onUpdateKeyframeCurve(k1.id, EasingCurve.CUSTOM_BEZIER, p1x, p1y, p2x, p2y)
+        }
+    )
+}
+
+@Composable
+private fun CubicBezierGraph(
+    keyframe: TransformKeyframe,
+    playheadFraction: Float?,
+    onDragHandle: (p1x: Float, p1y: Float, p2x: Float, p2y: Float) -> Unit
+) {
+    val currentKf by rememberUpdatedState(keyframe)
+    val currentOnDragHandle by rememberUpdatedState(onDragHandle)
+    val touchRadiusPx = with(LocalDensity.current) { 36.dp.toPx() }
+
+    val minY = -0.4f
+    val maxY = 1.6f
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(175.dp)
+            .background(Color(0xFF101010), RoundedCornerShape(8.dp))
+            .border(0.5.dp, Color(0xFF2B2B2B), RoundedCornerShape(8.dp))
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(keyframe.id) {
+                    var activeHandle = 0 // 1 = P1, 2 = P2
+
+                    detectDragGestures(
+                        onDragStart = { startOffset ->
+                            val padH = 22.dp.toPx()
+                            val padV = 14.dp.toPx()
+                            val innerW = (size.width - padH * 2).coerceAtLeast(1f)
+                            val innerH = (size.height - padV * 2).coerceAtLeast(1f)
+
+                            fun toSX(x: Float) = padH + x * innerW
+                            fun toSY(y: Float) = padV + (maxY - y) / (maxY - minY) * innerH
+
+                            val kf = currentKf
+                            if (kf.easing == EasingCurve.BOUNCE) {
+                                activeHandle = 0
+                                return@detectDragGestures
+                            }
+
+                            val p1Screen = Offset(toSX(kf.bezierP1X), toSY(kf.bezierP1Y))
+                            val p2Screen = Offset(toSX(kf.bezierP2X), toSY(kf.bezierP2Y))
+                            val d1 = hypot(startOffset.x - p1Screen.x, startOffset.y - p1Screen.y)
+                            val d2 = hypot(startOffset.x - p2Screen.x, startOffset.y - p2Screen.y)
+
+                            activeHandle = when {
+                                d1 <= d2 && d1 <= touchRadiusPx -> 1
+                                d2 < d1 && d2 <= touchRadiusPx -> 2
+                                else -> 0
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            if (activeHandle == 0) return@detectDragGestures
+                            change.consume()
+
+                            val padH = 22.dp.toPx()
+                            val padV = 14.dp.toPx()
+                            val innerW = (size.width - padH * 2).coerceAtLeast(1f)
+                            val innerH = (size.height - padV * 2).coerceAtLeast(1f)
+
+                            val normX = ((change.position.x - padH) / innerW).coerceIn(0f, 1f)
+                            val normY = (maxY - ((change.position.y - padV) / innerH) * (maxY - minY)).coerceIn(minY, maxY)
+
+                            val kf = currentKf
+                            if (activeHandle == 1) {
+                                currentOnDragHandle(normX, normY, kf.bezierP2X, kf.bezierP2Y)
+                            } else {
+                                currentOnDragHandle(kf.bezierP1X, kf.bezierP1Y, normX, normY)
+                            }
+                        },
+                        onDragEnd = { activeHandle = 0 },
+                        onDragCancel = { activeHandle = 0 }
+                    )
+                }
+        ) {
+            val padH = 22.dp.toPx()
+            val padV = 14.dp.toPx()
+            val innerW = (size.width - padH * 2).coerceAtLeast(1f)
+            val innerH = (size.height - padV * 2).coerceAtLeast(1f)
+
+            fun toSX(x: Float) = padH + x * innerW
+            fun toSY(y: Float) = padV + (maxY - y) / (maxY - minY) * innerH
+
+            // Unit square [0..1] x [0..1] bounds + grid
+            val left = toSX(0f)
+            val right = toSX(1f)
+            val top = toSY(1f)
+            val bottom = toSY(0f)
+
+            for (i in 0..4) {
+                val frac = i / 4f
+                val gx = toSX(frac)
+                val gy = toSY(frac)
+                val gridColor = if (i == 0 || i == 4) Color(0xFF363636) else Color(0xFF202020)
+                drawLine(gridColor, Offset(gx, top), Offset(gx, bottom), strokeWidth = 1.dp.toPx())
+                drawLine(gridColor, Offset(left, gy), Offset(right, gy), strokeWidth = 1.dp.toPx())
+            }
+
+            // Linear reference diagonal
+            drawLine(
+                color = Color(0xFF2C2C2C),
+                start = Offset(left, bottom),
+                end = Offset(right, top),
+                strokeWidth = 1.dp.toPx()
+            )
+
+            // Sampled Motion Curve Path
+            val path = Path()
+            val steps = 48
+            for (i in 0..steps) {
+                val fx = i / steps.toFloat()
+                val fy = evaluateEasing(
+                    fraction = fx,
+                    easing = keyframe.easing,
+                    p1x = keyframe.bezierP1X,
+                    p1y = keyframe.bezierP1Y,
+                    p2x = keyframe.bezierP2X,
+                    p2y = keyframe.bezierP2Y
+                )
+                val sx = toSX(fx)
+                val sy = toSY(fy)
+                if (i == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+            }
+            drawPath(
+                path = path,
+                color = Color(0xFF03DAC5),
+                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            // Tangent Handles (hidden for procedural Bounce curve)
+            if (keyframe.easing != EasingCurve.BOUNCE) {
+                val p1 = Offset(toSX(keyframe.bezierP1X), toSY(keyframe.bezierP1Y))
+                val p2 = Offset(toSX(keyframe.bezierP2X), toSY(keyframe.bezierP2Y))
+
+                drawLine(Color(0xFFFFB74D), Offset(left, bottom), p1, strokeWidth = 1.5.dp.toPx())
+                drawLine(Color(0xFFB388FF), Offset(right, top), p2, strokeWidth = 1.5.dp.toPx())
+
+                val handleR = 7.dp.toPx()
+                drawCircle(Color(0xFFFFB74D), radius = handleR, center = p1)
+                drawCircle(Color.White, radius = handleR, center = p1, style = Stroke(width = 1.5.dp.toPx()))
+
+                drawCircle(Color(0xFFB388FF), radius = handleR, center = p2)
+                drawCircle(Color.White, radius = handleR, center = p2, style = Stroke(width = 1.5.dp.toPx()))
+            }
+
+            // Live Playhead Progress Dot along the curve
+            if (playheadFraction != null) {
+                val py = evaluateEasing(
+                    fraction = playheadFraction,
+                    easing = keyframe.easing,
+                    p1x = keyframe.bezierP1X,
+                    p1y = keyframe.bezierP1Y,
+                    p2x = keyframe.bezierP2X,
+                    p2y = keyframe.bezierP2Y
+                )
+                val dotCenter = Offset(toSX(playheadFraction), toSY(py))
+                drawCircle(Color(0xFFFFD54F), radius = 5.dp.toPx(), center = dotCenter)
+                drawCircle(Color.Black, radius = 5.dp.toPx(), center = dotCenter, style = Stroke(width = 1.dp.toPx()))
+            }
+        }
+
+        // Handle numeric readout in bottom-right corner
+        Text(
+            text = if (keyframe.easing == EasingCurve.BOUNCE) {
+                "Procedural Bounce"
+            } else {
+                String.format(
+                    Locale.US,
+                    "P1(%.2f, %.2f)  P2(%.2f, %.2f)",
+                    keyframe.bezierP1X,
+                    keyframe.bezierP1Y,
+                    keyframe.bezierP2X,
+                    keyframe.bezierP2Y
+                )
+            },
+            color = Color.Gray,
+            fontSize = 9.sp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }
 
