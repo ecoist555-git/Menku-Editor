@@ -36,6 +36,28 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+private const val MAX_UNDO_HISTORY = 40
+
+private data class EditorSnapshot(
+    val project: Project,
+    val selectedClipId: String?,
+    val selectedTrackId: String
+)
+
+private fun deepCopyProject(source: Project): Project {
+    return source.copy(
+        camera = source.camera.copy(),
+        tracks = source.tracks.map { it.copy() }.toMutableList(),
+        clips = source.clips.map { clip ->
+            clip.copy(
+                transform = clip.transform.copy(),
+                keyframes = clip.keyframes.map { it.copy() }.toMutableList(),
+                dropShadow = clip.dropShadow.copy()
+            )
+        }.toMutableList()
+    )
+}
+
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,6 +189,76 @@ fun EditorStudioScreen() {
     var isSnappingEnabled by remember { mutableStateOf(true) }
     var exportStatusMessage by remember { mutableStateOf("") }
 
+    // Undo / Redo Snapshot Stacks
+    val undoStack = remember { mutableStateListOf<EditorSnapshot>() }
+    val redoStack = remember { mutableStateListOf<EditorSnapshot>() }
+    var lastContinuousEditMs by remember { mutableStateOf(0L) }
+
+    fun pushUndoSnapshot(isContinuous: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (isContinuous) {
+            if (now - lastContinuousEditMs < 500L) {
+                lastContinuousEditMs = now
+                return
+            }
+            lastContinuousEditMs = now
+        } else {
+            lastContinuousEditMs = 0L
+        }
+
+        undoStack.add(
+            EditorSnapshot(
+                project = deepCopyProject(project),
+                selectedClipId = selectedClipId,
+                selectedTrackId = selectedTrackId
+            )
+        )
+        if (undoStack.size > MAX_UNDO_HISTORY) {
+            undoStack.removeAt(0)
+        }
+        redoStack.clear()
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        isPlaying = false
+        lastContinuousEditMs = 0L
+
+        redoStack.add(
+            EditorSnapshot(
+                project = deepCopyProject(project),
+                selectedClipId = selectedClipId,
+                selectedTrackId = selectedTrackId
+            )
+        )
+        val previous = undoStack.removeAt(undoStack.lastIndex)
+        project = deepCopyProject(previous.project)
+        selectedClipId = previous.selectedClipId
+        selectedTrackId = previous.selectedTrackId
+        if (selectedClipId == null) showTransformTray = false
+        AppLogger.log("HISTORY", "Undo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
+    }
+
+    fun performRedo() {
+        if (redoStack.isEmpty()) return
+        isPlaying = false
+        lastContinuousEditMs = 0L
+
+        undoStack.add(
+            EditorSnapshot(
+                project = deepCopyProject(project),
+                selectedClipId = selectedClipId,
+                selectedTrackId = selectedTrackId
+            )
+        )
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        project = deepCopyProject(next.project)
+        selectedClipId = next.selectedClipId
+        selectedTrackId = next.selectedTrackId
+        if (selectedClipId == null) showTransformTray = false
+        AppLogger.log("HISTORY", "Redo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
+    }
+
     val selectedClip = project.clips.find { it.id == selectedClipId }
 
     // Evaluates live animated transform taking keyframes into account!
@@ -223,12 +315,14 @@ fun EditorStudioScreen() {
     // TOGGLE KEYFRAME (Add or Remove at Playhead)
     fun toggleKeyframeAtPlayhead() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
+        pushUndoSnapshot()
+
         val currentPlayhead = playheadMs
         val currentOffset = (currentPlayhead - clip.timelineStartMs).coerceIn(0L, clip.durationMs)
         val activeKf = clip.keyframes.find {
             kotlin.math.abs(it.timeOffsetMs - (currentPlayhead - clip.timelineStartMs)) <= 60L
         }
-        val updatedKfs = clip.keyframes.toMutableList()
+        val updatedKfs = clip.keyframes.map { it.copy() }.toMutableList()
 
         if (activeKf != null) {
             // Remove existing keyframe
@@ -352,6 +446,8 @@ fun EditorStudioScreen() {
     }
 
     fun insertClipWithRipple(newClip: Clip) {
+        pushUndoSnapshot()
+
         val targetTrack = newClip.trackId
         val insertStartMs = newClip.timelineStartMs
         val insertDurationMs = newClip.durationMs
@@ -368,14 +464,26 @@ fun EditorStudioScreen() {
                 } else if (clipStart < insertStartMs && clipEnd > insertStartMs) {
                     val firstDuration = insertStartMs - clipStart
                     val secondDuration = clipEnd - insertStartMs
-                    updatedClips.add(c.copy(durationMs = firstDuration))
+                    val part1Kfs = c.keyframes
+                        .filter { it.timeOffsetMs <= firstDuration }
+                        .map { it.copy() }
+                        .toMutableList()
+                    val part2Kfs = c.keyframes
+                        .filter { it.timeOffsetMs > firstDuration }
+                        .map { it.copy(id = UUID.randomUUID().toString(), timeOffsetMs = it.timeOffsetMs - firstDuration) }
+                        .toMutableList()
+
+                    updatedClips.add(c.copy(durationMs = firstDuration, keyframes = part1Kfs))
                     updatedClips.add(
                         c.copy(
                             id = UUID.randomUUID().toString(),
                             title = "${c.title} (Part 2)",
                             timelineStartMs = insertEndMs,
                             durationMs = secondDuration,
-                            sourceStartMs = c.sourceStartMs + firstDuration
+                            sourceStartMs = c.sourceStartMs + firstDuration,
+                            transform = c.transform.copy(),
+                            keyframes = part2Kfs,
+                            dropShadow = c.dropShadow.copy()
                         )
                     )
                 } else {
@@ -440,6 +548,8 @@ fun EditorStudioScreen() {
     val replacePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             val selected = project.clips.find { it.id == selectedClipId } ?: return@rememberLauncherForActivityResult
+            pushUndoSnapshot()
+
             val updated = project.clips.map {
                 if (it.id == selected.id) {
                     it.copy(
@@ -479,18 +589,24 @@ fun EditorStudioScreen() {
         val cloned = selected.copy(
             id = UUID.randomUUID().toString(),
             title = "${selected.title} (Copy)",
-            timelineStartMs = newStart
+            timelineStartMs = newStart,
+            transform = selected.transform.copy(),
+            keyframes = selected.keyframes.map { it.copy(id = UUID.randomUUID().toString()) }.toMutableList(),
+            dropShadow = selected.dropShadow.copy()
         )
         insertClipWithRipple(cloned)
         AppLogger.log("DUPLICATE", "Duplicated '${selected.title}' with ripple to ${newStart}ms")
     }
 
     fun executeTrackSwap(fromIdx: Int, toIdx: Int) {
-        val updatedTracks = project.tracks.toMutableList()
-        val temp = updatedTracks[fromIdx]
-        updatedTracks[fromIdx] = updatedTracks[toIdx]
-        updatedTracks[toIdx] = temp
-        updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
+        pushUndoSnapshot()
+        val swapped = project.tracks.toMutableList()
+        val temp = swapped[fromIdx]
+        swapped[fromIdx] = swapped[toIdx]
+        swapped[toIdx] = temp
+        val updatedTracks = swapped.mapIndexed { i, t ->
+            t.copy(zIndex = swapped.size - 1 - i)
+        }.toMutableList()
         project = project.copy(tracks = updatedTracks)
         AppLogger.log("LAYER", "Swapped track '${temp.name}' with '${updatedTracks[fromIdx].name}'")
     }
@@ -502,6 +618,7 @@ fun EditorStudioScreen() {
             val targetTrack = project.tracks[currentTrackIndex - 1]
             val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
             if (!isOccupied) {
+                pushUndoSnapshot()
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
@@ -521,6 +638,7 @@ fun EditorStudioScreen() {
             val targetTrack = project.tracks[currentTrackIndex + 1]
             val isOccupied = hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)
             if (!isOccupied) {
+                pushUndoSnapshot()
                 val updatedClips = project.clips.map {
                     if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
                 }
@@ -534,12 +652,16 @@ fun EditorStudioScreen() {
     }
 
     fun deleteTrack(track: Track) {
-        val updatedTracks = project.tracks.filter { it.id != track.id }.toMutableList()
+        pushUndoSnapshot()
+        val remainingTracks = project.tracks.filter { it.id != track.id }
+        val updatedTracks = remainingTracks.mapIndexed { i, t ->
+            t.copy(zIndex = remainingTracks.size - 1 - i)
+        }.toMutableList()
         val updatedClips = project.clips.filter { it.trackId != track.id }.toMutableList()
-        updatedTracks.forEachIndexed { i, t -> t.zIndex = updatedTracks.size - 1 - i }
         project = project.copy(tracks = updatedTracks, clips = updatedClips)
         if (selectedClipId != null && updatedClips.none { it.id == selectedClipId }) {
             selectedClipId = null
+            showTransformTray = false
         }
         if (selectedTrackId == track.id) {
             selectedTrackId = updatedTracks.firstOrNull()?.id ?: ""
@@ -549,6 +671,7 @@ fun EditorStudioScreen() {
 
     fun deleteSelectedClip() {
         if (selectedClipId == null) return
+        pushUndoSnapshot()
         val clip = project.clips.find { it.id == selectedClipId }
         val updatedClips = project.clips.filter { it.id != selectedClipId }.toMutableList()
         selectedClipId = null
@@ -562,16 +685,32 @@ fun EditorStudioScreen() {
         val clipEnd = clipStart + selected.durationMs
 
         if (playheadMs > clipStart && playheadMs < clipEnd) {
+            pushUndoSnapshot()
             val firstDuration = playheadMs - clipStart
             val secondDuration = clipEnd - playheadMs
 
-            val firstPart = selected.copy(durationMs = firstDuration)
+            val part1Kfs = selected.keyframes
+                .filter { it.timeOffsetMs <= firstDuration }
+                .map { it.copy() }
+                .toMutableList()
+            val part2Kfs = selected.keyframes
+                .filter { it.timeOffsetMs > firstDuration }
+                .map { it.copy(id = UUID.randomUUID().toString(), timeOffsetMs = it.timeOffsetMs - firstDuration) }
+                .toMutableList()
+
+            val firstPart = selected.copy(
+                durationMs = firstDuration,
+                keyframes = part1Kfs
+            )
             val secondPart = selected.copy(
                 id = UUID.randomUUID().toString(),
                 title = "${selected.title} (Part 2)",
                 timelineStartMs = playheadMs,
                 durationMs = secondDuration,
-                sourceStartMs = selected.sourceStartMs + firstDuration
+                sourceStartMs = selected.sourceStartMs + firstDuration,
+                transform = selected.transform.copy(),
+                keyframes = part2Kfs,
+                dropShadow = selected.dropShadow.copy()
             )
 
             val updatedClips = project.clips.map {
@@ -594,6 +733,8 @@ fun EditorStudioScreen() {
             return
         }
 
+        pushUndoSnapshot(isContinuous = true)
+
         var newDuration = project.durationMs
         if (newStart + target.durationMs > newDuration) {
             newDuration = newStart + target.durationMs + 2000L
@@ -609,6 +750,8 @@ fun EditorStudioScreen() {
     // Live Transform Modifier (Always reads live project state; updates Keyframe if one exists at playhead!)
     fun onUpdateTransform(deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
+        pushUndoSnapshot(isContinuous = true)
+
         val currentPlayhead = playheadMs
         val currentT = getAnimatedTransform(selected, currentPlayhead)
         val relTimeMs = currentPlayhead - selected.timelineStartMs
@@ -642,6 +785,8 @@ fun EditorStudioScreen() {
 
     fun onSetExactTransform(x: Float?, y: Float?, scale: Float?, rot: Float?) {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
+        pushUndoSnapshot(isContinuous = true)
+
         val currentPlayhead = playheadMs
         val currentT = getAnimatedTransform(selected, currentPlayhead)
         val relTimeMs = currentPlayhead - selected.timelineStartMs
@@ -777,12 +922,16 @@ fun EditorStudioScreen() {
             modifier = Modifier.weight(0.42f)
         )
 
-        // 2. Transport Bar with PowerDirector Keyframe Diamond Button!
+        // 2. Transport Bar with Undo/Redo + PowerDirector Keyframe Diamond Button!
         StudioTransportBar(
             playheadMs = playheadMs,
             isPlaying = isPlaying,
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = redoStack.isNotEmpty(),
             canKeyframe = canKeyframe,
             hasKeyframeAtPlayhead = existingKeyframe != null,
+            onUndo = { performUndo() },
+            onRedo = { performRedo() },
             onToggleKeyframe = { toggleKeyframeAtPlayhead() },
             onTogglePlay = {
                 if (playheadMs >= project.durationMs) {
@@ -792,11 +941,13 @@ fun EditorStudioScreen() {
                 AppLogger.log("PLAYBACK", if (isPlaying) "Playing from ${playheadMs}ms" else "Paused at ${playheadMs}ms")
             },
             onAddTrack = {
+                pushUndoSnapshot()
                 val nextNum = project.tracks.size + 1
-                val newId = "layer_$nextNum"
-                val updated = project.tracks.toMutableList()
-                updated.add(Track(id = newId, name = "Layer $nextNum", zIndex = 0))
-                updated.forEachIndexed { i, t -> t.zIndex = updated.size - 1 - i }
+                val newId = "layer_${UUID.randomUUID().toString().take(6)}"
+                val combined = project.tracks + Track(id = newId, name = "Layer $nextNum", zIndex = 0)
+                val updated = combined.mapIndexed { i, t ->
+                    t.copy(zIndex = combined.size - 1 - i)
+                }.toMutableList()
                 project = project.copy(tracks = updated)
                 selectedTrackId = newId
                 AppLogger.log("TRACK", "Added Layer $nextNum")
