@@ -20,10 +20,16 @@ import androidx.compose.ui.unit.sp
 fun StudioActionBar(
     hasSelection: Boolean,
     canSplit: Boolean,
+    isCameraMode: Boolean = false,
+    isCameraTrayOpen: Boolean = false,
     onDeselect: () -> Unit,
     onPickVideo: () -> Unit,
     onPickImage: () -> Unit,
     onAddText: () -> Unit,
+    onEnterCamera: () -> Unit = {},
+    onExitCamera: () -> Unit = {},
+    onToggleCameraTray: () -> Unit = {},
+    onResetCamera: () -> Unit = {},
     onSplit: () -> Unit,
     onTransform: () -> Unit,
     onReplace: () -> Unit,
@@ -45,11 +51,23 @@ fun StudioActionBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (!hasSelection) {
+        if (!hasSelection && !isCameraMode) {
             // GLOBAL MODE
             ToolButton(icon = Icons.Default.VideoLibrary, label = "Video", tint = Color(0xFF03DAC5), onClick = onPickVideo)
             ToolButton(icon = Icons.Default.Image, label = "Photo", tint = Color(0xFF4CAF50), onClick = onPickImage)
             ToolButton(icon = Icons.Default.TextFields, label = "Text", tint = Color(0xFFFF9800), onClick = onAddText)
+            ToolButton(icon = Icons.Default.Videocam, label = "Camera", tint = Color(0xFFFFB74D), onClick = onEnterCamera)
+            ToolButton(icon = Icons.Default.Description, label = "Logs", tint = Color(0xFF90CAF9), onClick = onViewLogs)
+        } else if (!hasSelection && isCameraMode) {
+            // 2D VIRTUAL CAMERA MODE
+            ToolButton(icon = Icons.AutoMirrored.Filled.ArrowBack, label = "Back", tint = Color.LightGray, onClick = onExitCamera)
+            ToolButton(
+                icon = if (isCameraTrayOpen) Icons.Default.ViewTimeline else Icons.Default.Tune,
+                label = if (isCameraTrayOpen) "Timeline" else "Cam Sliders",
+                tint = Color(0xFF03DAC5),
+                onClick = onToggleCameraTray
+            )
+            ToolButton(icon = Icons.Default.Refresh, label = "Reset Cam", tint = Color(0xFFFFB74D), onClick = onResetCamera)
             ToolButton(icon = Icons.Default.Description, label = "Logs", tint = Color(0xFF90CAF9), onClick = onViewLogs)
         } else {
             // CLIP EDIT MODE (PowerDirector style)
