@@ -484,4 +484,87 @@ private fun CubicBezierGraph(
         Text(
             text = if (keyframe.easing == EasingCurve.BOUNCE) {
                 "Procedural Bounce"
-    
+            } else {
+                String.format(
+                    Locale.US,
+                    "P1(%.2f, %.2f)  P2(%.2f, %.2f)",
+                    keyframe.bezierP1X,
+                    keyframe.bezierP1Y,
+                    keyframe.bezierP2X,
+                    keyframe.bezierP2Y
+                )
+            },
+            color = Color.Gray,
+            fontSize = 9.sp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun TransformRow(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    formatSuffix: String,
+    isDecimal: Boolean = false,
+    onSliderChange: (Float) -> Unit,
+    onReset: () -> Unit,
+    onTextChange: (Float) -> Unit,
+    color: Color
+) {
+    val displayVal = if (isDecimal) {
+        String.format(Locale.US, "%.2f", value)
+    } else {
+        value.toInt().toString()
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(text = label, color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(46.dp))
+
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onSliderChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
+            modifier = Modifier.weight(1f)
+        )
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // Direct Editable Number Box
+        Box(
+            modifier = Modifier
+                .width(55.dp)
+                .height(24.dp)
+                .background(Color(0xFF222222), RoundedCornerShape(4.dp))
+                .border(0.5.dp, Color(0xFF333333), RoundedCornerShape(4.dp))
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            BasicTextField(
+                value = "$displayVal$formatSuffix",
+                onValueChange = { str ->
+                    val clean = str.replace(formatSuffix, "").trim()
+                    clean.toFloatOrNull()?.let { onTextChange(it) }
+                },
+                textStyle = TextStyle(color = Color.White, fontSize = 10.sp, textAlign = TextAlign.Center),
+                cursorBrush = SolidColor(Color(0xFF03DAC5)),
+                singleLine = true
+            )
+        }
+
+        // Reset Button
+        IconButton(onClick = onReset, modifier = Modifier.size(24.dp)) {
+            Icon(Icons.Default.Refresh, contentDescription = "Reset", tint = Color.Gray, modifier = Modifier.size(14.dp))
+        }
+    }
+}
