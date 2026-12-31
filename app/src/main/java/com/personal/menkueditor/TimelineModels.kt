@@ -11,7 +11,86 @@ enum class MediaType {
 
 enum class EasingCurve {
     LINEAR,
-    EASE_IN_OUT
+    EASE_IN,
+    EASE_OUT,
+    EASE_IN_OUT,
+    OVERSHOOT,
+    BOUNCE,
+    CUSTOM_BEZIER
+}
+
+fun presetBezierPoints(easing: EasingCurve): FloatArray {
+    return when (easing) {
+        EasingCurve.LINEAR -> floatArrayOf(0.0f, 0.0f, 1.0f, 1.0f)
+        EasingCurve.EASE_IN -> floatArrayOf(0.42f, 0.0f, 1.0f, 1.0f)
+        EasingCurve.EASE_OUT -> floatArrayOf(0.0f, 0.0f, 0.58f, 1.0f)
+        EasingCurve.EASE_IN_OUT -> floatArrayOf(0.42f, 0.0f, 0.58f, 1.0f)
+        EasingCurve.OVERSHOOT -> floatArrayOf(0.34f, 1.56f, 0.64f, 1.0f)
+        EasingCurve.BOUNCE -> floatArrayOf(0.33f, 0.0f, 0.67f, 1.0f)
+        EasingCurve.CUSTOM_BEZIER -> floatArrayOf(0.42f, 0.0f, 0.58f, 1.0f)
+    }
+}
+
+private fun cubicBezierCoord(u: Float, p1: Float, p2: Float): Float {
+    val inv = 1f - u
+    return 3f * inv * inv * u * p1 + 3f * inv * u * u * p2 + u * u * u
+}
+
+fun evaluateCubicBezier(x: Float, p1x: Float, p1y: Float, p2x: Float, p2y: Float): Float {
+    val clampedX = x.coerceIn(0f, 1f)
+    if (clampedX <= 0f) return 0f
+    if (clampedX >= 1f) return 1f
+
+    var low = 0f
+    var high = 1f
+    repeat(14) {
+        val mid = (low + high) * 0.5f
+        if (cubicBezierCoord(mid, p1x, p2x) < clampedX) {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    val u = (low + high) * 0.5f
+    return cubicBezierCoord(u, p1y, p2y)
+}
+
+fun evaluateEasing(
+    fraction: Float,
+    easing: EasingCurve,
+    p1x: Float = 0.42f,
+    p1y: Float = 0f,
+    p2x: Float = 0.58f,
+    p2y: Float = 1f
+): Float {
+    val t = fraction.coerceIn(0f, 1f)
+    return when (easing) {
+        EasingCurve.LINEAR -> t
+        EasingCurve.EASE_IN -> evaluateCubicBezier(t, 0.42f, 0f, 1f, 1f)
+        EasingCurve.EASE_OUT -> evaluateCubicBezier(t, 0f, 0f, 0.58f, 1f)
+        EasingCurve.EASE_IN_OUT -> evaluateCubicBezier(t, 0.42f, 0f, 0.58f, 1f)
+        EasingCurve.OVERSHOOT -> evaluateCubicBezier(t, 0.34f, 1.56f, 0.64f, 1f)
+        EasingCurve.BOUNCE -> {
+            val n1 = 7.5625f
+            val d1 = 2.75f
+            when {
+                t < 1f / d1 -> n1 * t * t
+                t < 2f / d1 -> {
+                    val u = t - 1.5f / d1
+                    n1 * u * u + 0.75f
+                }
+                t < 2.5f / d1 -> {
+                    val u = t - 2.25f / d1
+                    n1 * u * u + 0.9375f
+                }
+                else -> {
+                    val u = t - 2.625f / d1
+                    n1 * u * u + 0.984375f
+                }
+            }
+        }
+        EasingCurve.CUSTOM_BEZIER -> evaluateCubicBezier(t, p1x, p1y, p2x, p2y)
+    }
 }
 
 // Stores animation state at an exact point in time
@@ -22,7 +101,11 @@ data class TransformKeyframe(
     var y: Float,
     var scale: Float,
     var rotation: Float,
-    var easing: EasingCurve = EasingCurve.EASE_IN_OUT
+    var easing: EasingCurve = EasingCurve.EASE_IN_OUT,
+    var bezierP1X: Float = 0.42f,
+    var bezierP1Y: Float = 0f,
+    var bezierP2X: Float = 0.58f,
+    var bezierP2Y: Float = 1f
 )
 
 data class DropShadow(
