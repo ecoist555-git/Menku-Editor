@@ -29,11 +29,24 @@ import kotlin.math.max
 data class RenderLayerData(
     val clip: Clip,
     val transform: ClipTransform,
+    val zIndex: Int,
     val isPrimaryVideo: Boolean
+)
+
+data class ActiveTransitionState(
+    val spec: TransitionSpec,
+    val progress: Float,
+    val applyToLayersBelow: Boolean,
+    val incomingClipId: String,
+    val incomingTrackZ: Int,
+    val outgoingClip: Clip?,
+    val outgoingTransform: ClipTransform?
 )
 
 data class RenderSceneSnapshot(
     val layers: List<RenderLayerData> = emptyList(),
+    val activeTransition: ActiveTransitionState? = null,
+    val shouldSnapshotPrimaryVideo: Boolean = false,
     val camera: VirtualCamera = VirtualCamera(),
     val canvasWidthDp: Float = 360f,
     val canvasHeightDp: Float = 202.5f,
@@ -57,12 +70,70 @@ class GlVideoRenderer(
     private val pendingDecodes = ConcurrentHashMap.newKeySet<String>()
     private val decodedBitmaps = ConcurrentHashMap<String, Bitmap>()
     private val glTextureCache = HashMap<String, CachedGlTexture>()
+    private val transitionProgramCache = HashMap<String, Int>()
 
     private data class CachedGlTexture(
         val texId: Int,
         val width: Int,
         val height: Int
     )
+
+    private class OffscreenFbo {
+        var fboId = 0
+        var texId = 0
+        var width = 0
+        var height = 0
+
+        fun ensureSize(w: Int, h: Int) {
+            if (w <= 0 || h <= 0) return
+            if (fboId != 0 && width == w && height == h) return
+            release()
+
+            val fbos = IntArray(1)
+            val texs = IntArray(1)
+            GLES20.glGenFramebuffers(1, fbos, 0)
+            GLES20.glGenTextures(1, texs, 0)
+
+            fboId = fbos[0]
+            texId = texs[0]
+            width = w
+            height = h
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texId, 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        }
+
+        fun release() {
+            if (texId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(texId), 0)
+                texId = 0
+            }
+            if (fboId != 0) {
+                GLES20.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+                fboId = 0
+            }
+            width = 0
+            height = 0
+        }
+    }
+
+    private val fboA = OffscreenFbo()
+    private val fboB = OffscreenFbo()
+    private val videoSnapshotFbo = OffscreenFbo()
+    private var snapshotVideoClipId: String? = null
+    private var snapshotVideoWidth = 16
+    private var snapshotVideoHeight = 9
+
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
 
     private var oesTextureId = 0
     private var videoSurfaceTexture: SurfaceTexture? = null
@@ -88,6 +159,15 @@ class GlVideoRenderer(
             position(0)
         }
 
+    private val ndcQuadVertices: FloatBuffer = ByteBuffer
+        .allocateDirect(8 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .apply {
+            put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+            position(0)
+        }
+
     private val texCoords2D: FloatBuffer = ByteBuffer
         .allocateDirect(8 * 4)
         .order(ByteOrder.nativeOrder())
@@ -110,21 +190,25 @@ class GlVideoRenderer(
         scene = snapshot
         // Queue background image decoding sequentially if needed
         snapshot.layers.forEach { layer ->
-            val clip = layer.clip
-            if (clip.mediaType == MediaType.IMAGE && clip.sourceUri.isNotEmpty()) {
-                val key = "img_${clip.sourceUri}"
-                if (!glTextureCache.containsKey(key) &&
-                    !decodedBitmaps.containsKey(key) &&
-                    pendingDecodes.add(key)
-                ) {
-                    ioExecutor.execute {
-                        val bmp = decodeScaledBitmap(clip.sourceUri, 1280)
-                        if (bmp != null) {
-                            decodedBitmaps[key] = bmp
-                            onRequestRender()
-                        }
-                        pendingDecodes.remove(key)
+            queueImageDecodeIfNeeded(layer.clip)
+        }
+        snapshot.activeTransition?.outgoingClip?.let { queueImageDecodeIfNeeded(it) }
+    }
+
+    private fun queueImageDecodeIfNeeded(clip: Clip) {
+        if (clip.mediaType == MediaType.IMAGE && clip.sourceUri.isNotEmpty()) {
+            val key = "img_${clip.sourceUri}"
+            if (!glTextureCache.containsKey(key) &&
+                !decodedBitmaps.containsKey(key) &&
+                pendingDecodes.add(key)
+            ) {
+                ioExecutor.execute {
+                    val bmp = decodeScaledBitmap(clip.sourceUri, 1280)
+                    if (bmp != null) {
+                        decodedBitmaps[key] = bmp
+                        onRequestRender()
                     }
+                    pendingDecodes.remove(key)
                 }
             }
         }
@@ -146,6 +230,11 @@ class GlVideoRenderer(
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
         glTextureCache.clear()
+        transitionProgramCache.clear()
+        fboA.release()
+        fboB.release()
+        videoSnapshotFbo.release()
+        snapshotVideoClipId = null
 
         program2D = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER_2D)
         programOes = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER_OES)
@@ -173,12 +262,12 @@ class GlVideoRenderer(
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
         GLES20.glViewport(0, 0, width, height)
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-
         if (hasPendingVideoFrame) {
             hasPendingVideoFrame = false
             try {
@@ -202,53 +291,262 @@ class GlVideoRenderer(
 
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        for (layer in s.layers) {
-            val clip = layer.clip
-            val t = layer.transform
+        // Capture outgoing video frame right before a Video -> Video transition
+        if (s.shouldSnapshotPrimaryVideo && surfaceWidth > 0 && surfaceHeight > 0) {
+            val primaryLayer = s.layers.find { it.isPrimaryVideo }
+            if (primaryLayer != null && oesTextureId != 0) {
+                capturePrimaryVideoSnapshot(primaryLayer.clip.id, s.videoWidth, s.videoHeight)
+            }
+        }
 
-            if (clip.mediaType == MediaType.VIDEO && clip.sourceUri.isNotEmpty() && layer.isPrimaryVideo) {
-                val aspect = if (s.videoHeight > 0 && s.videoWidth > 0) {
-                    s.videoWidth.toFloat() / s.videoHeight.toFloat()
+        val trans = s.activeTransition
+        if (trans == null || surfaceWidth <= 0 || surfaceHeight <= 0) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+            for (layer in s.layers) {
+                drawLayer(layer, s)
+            }
+            return
+        }
+
+        // --- TRANSITION PASS (Dual Offscreen FBOs A -> B) ---
+        fboA.ensureSize(surfaceWidth, surfaceHeight)
+        fboB.ensureSize(surfaceWidth, surfaceHeight)
+
+        val belowLayers = s.layers.filter { it.zIndex < trans.incomingTrackZ }
+        val incomingLayer = s.layers.find { it.clip.id == trans.incomingClipId }
+        val aboveLayers = s.layers.filter { it.zIndex > trans.incomingTrackZ }
+
+        if (trans.applyToLayersBelow) {
+            // COMPOUND TRANSITION: Flatten underlying layers + outgoing/incoming into FBO A & FBO B
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
+            GLES20.glViewport(0, 0, fboA.width, fboA.height)
+            GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            for (layer in belowLayers) drawLayer(layer, s)
+            drawOutgoingClip(trans, s)
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboB.fboId)
+            GLES20.glViewport(0, 0, fboB.width, fboB.height)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            for (layer in belowLayers) drawLayer(layer, s)
+            if (incomingLayer != null) drawLayer(incomingLayer, s)
+
+            // Composite Transition FBO A -> FBO B onto Screen
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            drawTransitionQuad(trans.spec, fboA.texId, fboB.texId, trans.progress)
+
+            // Draw layers above normally
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            for (layer in aboveLayers) drawLayer(layer, s)
+        } else {
+            // SINGLE-LAYER TRANSITION: Below layers stay untouched; only outgoing -> incoming blends
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
+            GLES20.glViewport(0, 0, fboA.width, fboA.height)
+            GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glClearColor(0f, 0f, 0f, 0f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            drawOutgoingClip(trans, s)
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboB.fboId)
+            GLES20.glViewport(0, 0, fboB.width, fboB.height)
+            GLES20.glClearColor(0f, 0f, 0f, 0f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            if (incomingLayer != null) drawLayer(incomingLayer, s)
+
+            // Draw Screen: Below layers -> Transition Quad -> Above layers
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            for (layer in belowLayers) drawLayer(layer, s)
+
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            drawTransitionQuad(trans.spec, fboA.texId, fboB.texId, trans.progress)
+
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            for (layer in aboveLayers) drawLayer(layer, s)
+        }
+    }
+
+    private fun capturePrimaryVideoSnapshot(clipId: String, vw: Int, vh: Int) {
+        val snapW = surfaceWidth.coerceAtMost(720)
+        val snapH = surfaceHeight.coerceAtMost(405)
+        videoSnapshotFbo.ensureSize(snapW, snapH)
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, videoSnapshotFbo.fboId)
+        GLES20.glViewport(0, 0, snapW, snapH)
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+        drawFullQuad(
+            program = programOes,
+            textureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            texId = oesTextureId,
+            texCoords = texCoordsOes,
+            texMatrix = videoTexMatrix,
+            mvp = identityMatrix,
+            alpha = 1f,
+            vertices = ndcQuadVertices
+        )
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        snapshotVideoClipId = clipId
+        snapshotVideoWidth = vw
+        snapshotVideoHeight = vh
+    }
+
+    private fun drawOutgoingClip(trans: ActiveTransitionState, s: RenderSceneSnapshot) {
+        val outClip = trans.outgoingClip ?: return
+        val outT = trans.outgoingTransform ?: outClip.transform
+
+        if (outClip.mediaType == MediaType.VIDEO && outClip.sourceUri.isNotEmpty()) {
+            if (snapshotVideoClipId == outClip.id && videoSnapshotFbo.texId != 0) {
+                val aspect = if (snapshotVideoHeight > 0 && snapshotVideoWidth > 0) {
+                    snapshotVideoWidth.toFloat() / snapshotVideoHeight.toFloat()
                 } else {
                     16f / 9f
                 }
                 val (qw, qh) = fitAspectInsideCanvas(aspect, s.canvasWidthDp, s.canvasHeightDp)
                 drawQuad(
-                    program = programOes,
-                    textureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                    texId = oesTextureId,
+                    program = program2D,
+                    textureTarget = GLES20.GL_TEXTURE_2D,
+                    texId = videoSnapshotFbo.texId,
                     texCoords = texCoordsOes,
-                    texMatrix = videoTexMatrix,
+                    texMatrix = identityMatrix,
+                    transform = outT,
+                    quadW = qw,
+                    quadH = qh
+                )
+            }
+        } else {
+            drawLayer(
+                RenderLayerData(
+                    clip = outClip,
+                    transform = outT,
+                    zIndex = trans.incomingTrackZ,
+                    isPrimaryVideo = false
+                ),
+                s
+            )
+        }
+    }
+
+    private fun drawLayer(layer: RenderLayerData, s: RenderSceneSnapshot) {
+        val clip = layer.clip
+        val t = layer.transform
+
+        if (clip.mediaType == MediaType.VIDEO && clip.sourceUri.isNotEmpty() && layer.isPrimaryVideo) {
+            val aspect = if (s.videoHeight > 0 && s.videoWidth > 0) {
+                s.videoWidth.toFloat() / s.videoHeight.toFloat()
+            } else {
+                16f / 9f
+            }
+            val (qw, qh) = fitAspectInsideCanvas(aspect, s.canvasWidthDp, s.canvasHeightDp)
+            drawQuad(
+                program = programOes,
+                textureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                texId = oesTextureId,
+                texCoords = texCoordsOes,
+                texMatrix = videoTexMatrix,
+                transform = t,
+                quadW = qw,
+                quadH = qh
+            )
+        } else {
+            val tex = resolve2DTexture(clip)
+            if (tex != null) {
+                val aspect = tex.width.toFloat() / tex.height.coerceAtLeast(1).toFloat()
+                val (qw, qh) = if (clip.mediaType == MediaType.TEXT) {
+                    val targetH = (s.canvasHeightDp * 0.24f * (clip.textSizeSp / 24f)).coerceIn(28f, s.canvasHeightDp * 0.85f)
+                    val targetW = (targetH * aspect).coerceAtMost(s.canvasWidthDp * 0.92f)
+                    Pair(targetW, targetW / aspect)
+                } else if (clip.sourceUri.isEmpty()) {
+                    Pair(160f, 90f)
+                } else {
+                    fitAspectInsideCanvas(aspect, s.canvasWidthDp, s.canvasHeightDp)
+                }
+
+                drawQuad(
+                    program = program2D,
+                    textureTarget = GLES20.GL_TEXTURE_2D,
+                    texId = tex.texId,
+                    texCoords = texCoords2D,
+                    texMatrix = identityMatrix,
                     transform = t,
                     quadW = qw,
                     quadH = qh
                 )
-            } else {
-                val tex = resolve2DTexture(clip)
-                if (tex != null) {
-                    val aspect = tex.width.toFloat() / tex.height.coerceAtLeast(1).toFloat()
-                    val (qw, qh) = if (clip.mediaType == MediaType.TEXT) {
-                        val targetH = (s.canvasHeightDp * 0.24f * (clip.textSizeSp / 24f)).coerceIn(28f, s.canvasHeightDp * 0.85f)
-                        val targetW = (targetH * aspect).coerceAtMost(s.canvasWidthDp * 0.92f)
-                        Pair(targetW, targetW / aspect)
-                    } else if (clip.sourceUri.isEmpty()) {
-                        Pair(160f, 90f)
-                    } else {
-                        fitAspectInsideCanvas(aspect, s.canvasWidthDp, s.canvasHeightDp)
-                    }
-
-                    drawQuad(
-                        program = program2D,
-                        textureTarget = GLES20.GL_TEXTURE_2D,
-                        texId = tex.texId,
-                        texCoords = texCoords2D,
-                        texMatrix = identityMatrix,
-                        transform = t,
-                        quadW = qw,
-                        quadH = qh
-                    )
-                }
             }
+        }
+    }
+
+    private fun drawTransitionQuad(spec: TransitionSpec, fromTexId: Int, toTexId: Int, progress: Float) {
+        val program = getOrBuildTransitionProgram(spec)
+        if (program == 0) return
+
+        GLES20.glUseProgram(program)
+
+        val posLoc = GLES20.glGetAttribLocation(program, "aPosition")
+        val texLoc = GLES20.glGetAttribLocation(program, "aTexCoord")
+        val fromLoc = GLES20.glGetUniformLocation(program, "uFromTex")
+        val toLoc = GLES20.glGetUniformLocation(program, "uToTex")
+        val progLoc = GLES20.glGetUniformLocation(program, "uProgress")
+
+        GLES20.glEnableVertexAttribArray(posLoc)
+        GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, ndcQuadVertices)
+
+        GLES20.glEnableVertexAttribArray(texLoc)
+        GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texCoordsOes)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fromTexId)
+        GLES20.glUniform1i(fromLoc, 0)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, toTexId)
+        GLES20.glUniform1i(toLoc, 1)
+
+        GLES20.glUniform1f(progLoc, progress.coerceIn(0f, 1f))
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisableVertexAttribArray(posLoc)
+        GLES20.glDisableVertexAttribArray(texLoc)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    private fun getOrBuildTransitionProgram(spec: TransitionSpec): Int {
+        return transitionProgramCache[spec.id] ?: run {
+            val fragSrc = """
+                precision mediump float;
+                uniform sampler2D uFromTex;
+                uniform sampler2D uToTex;
+                uniform float uProgress;
+                varying vec2 vTexCoord;
+
+                ${spec.glslBody}
+
+                void main() {
+                    gl_FragColor = transition(vTexCoord, clamp(uProgress, 0.0, 1.0));
+                }
+            """.trimIndent()
+            val prog = buildProgram(TRANSITION_VERTEX_SHADER, fragSrc)
+            transitionProgramCache[spec.id] = prog
+            prog
         }
     }
 
@@ -280,6 +578,28 @@ class GlVideoRenderer(
 
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
 
+        drawFullQuad(
+            program = program,
+            textureTarget = textureTarget,
+            texId = texId,
+            texCoords = texCoords,
+            texMatrix = texMatrix,
+            mvp = mvpMatrix,
+            alpha = transform.opacity.coerceIn(0f, 1f),
+            vertices = quadVertices
+        )
+    }
+
+    private fun drawFullQuad(
+        program: Int,
+        textureTarget: Int,
+        texId: Int,
+        texCoords: FloatBuffer,
+        texMatrix: FloatArray,
+        mvp: FloatArray,
+        alpha: Float,
+        vertices: FloatBuffer
+    ) {
         GLES20.glUseProgram(program)
 
         val posLoc = GLES20.glGetAttribLocation(program, "aPosition")
@@ -290,14 +610,14 @@ class GlVideoRenderer(
         val samplerLoc = GLES20.glGetUniformLocation(program, "uTexture")
 
         GLES20.glEnableVertexAttribArray(posLoc)
-        GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
+        GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, vertices)
 
         GLES20.glEnableVertexAttribArray(texLoc)
         GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texCoords)
 
-        GLES20.glUniformMatrix4fv(mvpLoc, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpLoc, 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(texMatLoc, 1, false, texMatrix, 0)
-        GLES20.glUniform1f(alphaLoc, transform.opacity.coerceIn(0f, 1f))
+        GLES20.glUniform1f(alphaLoc, alpha)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(textureTarget, texId)
@@ -485,6 +805,16 @@ class GlVideoRenderer(
             void main() {
                 gl_Position = uMvpMatrix * aPosition;
                 vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+            }
+        """
+
+        private const val TRANSITION_VERTEX_SHADER = """
+            attribute vec4 aPosition;
+            attribute vec2 aTexCoord;
+            varying vec2 vTexCoord;
+            void main() {
+                gl_Position = aPosition;
+                vTexCoord = aTexCoord;
             }
         """
 
