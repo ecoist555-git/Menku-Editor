@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -52,6 +53,7 @@ fun TimelineView(
     onClipMoved: (Clip, Long) -> Unit,
     onTrimClipStart: (Clip, Long) -> Unit = { _, _ -> },
     onTrimClipEnd: (Clip, Long) -> Unit = { _, _ -> },
+    onOpenTransition: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Zoom control state: allows shrinking down to 10% (0.1f) for long 20-min timelines!
@@ -308,6 +310,7 @@ fun TimelineView(
                                         onClipMoved = onClipMoved,
                                         onTrimClipStart = onTrimClipStart,
                                         onTrimClipEnd = onTrimClipEnd,
+                                        onOpenTransition = onOpenTransition,
                                         onActiveSnapLine = { activeSnapLineMs = it }
                                     )
                                 }
@@ -526,6 +529,7 @@ fun TrackLane(
     onClipMoved: (Clip, Long) -> Unit,
     onTrimClipStart: (Clip, Long) -> Unit,
     onTrimClipEnd: (Clip, Long) -> Unit,
+    onOpenTransition: (String) -> Unit,
     onActiveSnapLine: (Long?) -> Unit
 ) {
     val density = LocalDensity.current
@@ -540,7 +544,10 @@ fun TrackLane(
     val currentOnClipMoved by rememberUpdatedState(onClipMoved)
     val currentOnTrimStart by rememberUpdatedState(onTrimClipStart)
     val currentOnTrimEnd by rememberUpdatedState(onTrimClipEnd)
+    val currentOnOpenTransition by rememberUpdatedState(onOpenTransition)
     val currentOnSnapLine by rememberUpdatedState(onActiveSnapLine)
+
+    val sortedClips = clips.sortedBy { it.timelineStartMs }
 
     Box(
         modifier = Modifier
@@ -553,7 +560,7 @@ fun TrackLane(
                 currentOnSelectClip(null)
             }
     ) {
-        clips.forEach { clip ->
+        sortedClips.forEach { clip ->
             val currentClip by rememberUpdatedState(clip)
             val isSelected = clip.id == selectedClipId
             val startOffsetDp = with(density) { (clip.timelineStartMs * pxPerMs).toDp() }
@@ -861,6 +868,44 @@ fun TrackLane(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // MIDPOINT JUNCTION BUTTONS ([⧓]) BETWEEN TOUCHING CLIPS
+        for (i in 0 until sortedClips.size - 1) {
+            val prevClip = sortedClips[i]
+            val nextClip = sortedClips[i + 1]
+            val prevEnd = prevClip.timelineStartMs + prevClip.durationMs
+            if (abs(prevEnd - nextClip.timelineStartMs) <= 80L) {
+                val seamOffsetDp = with(density) { (nextClip.timelineStartMs * pxPerMs).toDp() }
+                val hasTransition = nextClip.transitionId != TransitionRegistry.NONE_ID
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .offset(x = (seamOffsetDp - 11.dp).coerceAtLeast(0.dp))
+                        .size(22.dp)
+                        .background(
+                            color = if (hasTransition) Color(0xFFCE93D8) else Color(0xFF222222),
+                            shape = RoundedCornerShape(5.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = Color.White,
+                            shape = RoundedCornerShape(5.dp)
+                        )
+                        .clickable {
+                            currentOnOpenTransition(nextClip.id)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CompareArrows,
+                        contentDescription = "Edit Junction Transition",
+                        tint = if (hasTransition) Color.Black else Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
         }
