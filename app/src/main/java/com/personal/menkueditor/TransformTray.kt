@@ -13,11 +13,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Diamond
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -29,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -40,7 +44,11 @@ fun TransformTray(
     camera: VirtualCamera = VirtualCamera(),
     cameraKeyframes: List<TransformKeyframe> = emptyList(),
     isCameraMode: Boolean = false,
+    projectDurationMs: Long = 15000L,
     playheadMs: Long,
+    hasKeyframeAtPlayhead: Boolean = false,
+    onSeek: (Long) -> Unit = {},
+    onToggleKeyframe: () -> Unit = {},
     isSnappingEnabled: Boolean,
     onToggleSnapping: (Boolean) -> Unit,
     onUpdateTransform: (deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) -> Unit,
@@ -61,7 +69,6 @@ fun TransformTray(
             .fillMaxWidth()
             .background(Color(0xFF161616))
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .verticalScroll(rememberScrollState())
     ) {
         // Tray Header with Mode Tabs
         Row(
@@ -73,7 +80,10 @@ fun TransformTray(
                 text = if (isCameraMode) "2D Virtual Camera" else (selectedClip?.title ?: "Transform"),
                 color = if (isCameraMode) Color(0xFFFFB74D) else Color.White,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -89,83 +99,290 @@ fun TransformTray(
 
         Divider(color = Color(0xFF262626), thickness = 1.dp, modifier = Modifier.padding(vertical = 4.dp))
 
-        if (activeTab == 0) {
-            // Position X Control
-            TransformRow(
-                label = if (isCameraMode) "Cam X" else "Pos X",
-                value = curX,
-                valueRange = -400f..400f,
-                formatSuffix = "px",
-                onSliderChange = { onUpdateTransform(it - curX, 0f, 0f, 0f) },
-                onReset = { onSetExactTransform(0f, null, null, null) },
-                onTextChange = { num -> onSetExactTransform(num, null, null, null) },
-                color = Color(0xFF03DAC5)
-            )
+        // Pinned Focused Clip / Camera Keyframe Track
+        FocusedKeyframeTrackStrip(
+            selectedClip = selectedClip,
+            cameraKeyframes = cameraKeyframes,
+            isCameraMode = isCameraMode,
+            projectDurationMs = projectDurationMs,
+            playheadMs = playheadMs,
+            hasKeyframeAtPlayhead = hasKeyframeAtPlayhead,
+            onSeek = onSeek,
+            onToggleKeyframe = onToggleKeyframe
+        )
 
-            // Position Y Control
-            TransformRow(
-                label = if (isCameraMode) "Cam Y" else "Pos Y",
-                value = curY,
-                valueRange = -400f..400f,
-                formatSuffix = "px",
-                onSliderChange = { onUpdateTransform(0f, it - curY, 0f, 0f) },
-                onReset = { onSetExactTransform(null, 0f, null, null) },
-                onTextChange = { num -> onSetExactTransform(null, num, null, null) },
-                color = Color(0xFF03DAC5)
-            )
+        Spacer(modifier = Modifier.height(6.dp))
 
-            // Scale / Zoom Control
-            TransformRow(
-                label = if (isCameraMode) "Zoom" else "Scale",
-                value = curScale,
-                valueRange = if (isCameraMode) 0.25f..3.0f else 0.1f..3.0f,
-                formatSuffix = "x",
-                isDecimal = true,
-                onSliderChange = { onUpdateTransform(0f, 0f, it - curScale, 0f) },
-                onReset = { onSetExactTransform(null, null, 1.0f, null) },
-                onTextChange = { num -> onSetExactTransform(null, null, num.coerceIn(0.1f, 3.5f), null) },
-                color = Color(0xFFFFB74D)
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (activeTab == 0) {
+                // Position X Control
+                TransformRow(
+                    label = if (isCameraMode) "Cam X" else "Pos X",
+                    value = curX,
+                    valueRange = -400f..400f,
+                    formatSuffix = "px",
+                    onSliderChange = { onUpdateTransform(it - curX, 0f, 0f, 0f) },
+                    onReset = { onSetExactTransform(0f, null, null, null) },
+                    onTextChange = { num -> onSetExactTransform(num, null, null, null) },
+                    color = Color(0xFF03DAC5)
+                )
 
-            // Rotation / Camera Tilt Control
-            TransformRow(
-                label = if (isCameraMode) "Tilt" else "Rotate",
-                value = curRot,
-                valueRange = if (isCameraMode) -180f..180f else 0f..360f,
-                formatSuffix = "°",
-                onSliderChange = { onUpdateTransform(0f, 0f, 0f, it - curRot) },
-                onReset = { onSetExactTransform(null, null, null, 0f) },
-                onTextChange = { num ->
-                    val clamped = if (isCameraMode) num.coerceIn(-180f, 180f) else (num % 360f)
-                    onSetExactTransform(null, null, null, clamped)
-                },
-                color = Color(0xFFB388FF)
-            )
+                // Position Y Control
+                TransformRow(
+                    label = if (isCameraMode) "Cam Y" else "Pos Y",
+                    value = curY,
+                    valueRange = -400f..400f,
+                    formatSuffix = "px",
+                    onSliderChange = { onUpdateTransform(0f, it - curY, 0f, 0f) },
+                    onReset = { onSetExactTransform(null, 0f, null, null) },
+                    onTextChange = { num -> onSetExactTransform(null, num, null, null) },
+                    color = Color(0xFF03DAC5)
+                )
 
-            // Center Magnet Snapping Toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Center Magnet Snapping", color = Color.LightGray, fontSize = 11.sp)
-                Switch(
-                    checked = isSnappingEnabled,
-                    onCheckedChange = onToggleSnapping,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF03DAC5))
+                // Scale / Zoom Control
+                TransformRow(
+                    label = if (isCameraMode) "Zoom" else "Scale",
+                    value = curScale,
+                    valueRange = if (isCameraMode) 0.25f..3.0f else 0.1f..3.0f,
+                    formatSuffix = "x",
+                    isDecimal = true,
+                    onSliderChange = { onUpdateTransform(0f, 0f, it - curScale, 0f) },
+                    onReset = { onSetExactTransform(null, null, 1.0f, null) },
+                    onTextChange = { num -> onSetExactTransform(null, null, num.coerceIn(0.1f, 3.5f), null) },
+                    color = Color(0xFFFFB74D)
+                )
+
+                // Rotation / Camera Tilt Control
+                TransformRow(
+                    label = if (isCameraMode) "Tilt" else "Rotate",
+                    value = curRot,
+                    valueRange = if (isCameraMode) -180f..180f else 0f..360f,
+                    formatSuffix = "°",
+                    onSliderChange = { onUpdateTransform(0f, 0f, 0f, it - curRot) },
+                    onReset = { onSetExactTransform(null, null, null, 0f) },
+                    onTextChange = { num ->
+                        val clamped = if (isCameraMode) num.coerceIn(-180f, 180f) else (num % 360f)
+                        onSetExactTransform(null, null, null, clamped)
+                    },
+                    color = Color(0xFFB388FF)
+                )
+
+                // Center Magnet Snapping Toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Center Magnet Snapping", color = Color.LightGray, fontSize = 11.sp)
+                    Switch(
+                        checked = isSnappingEnabled,
+                        onCheckedChange = onToggleSnapping,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF03DAC5))
+                    )
+                }
+            } else {
+                val keyframesSource = if (isCameraMode) cameraKeyframes else (selectedClip?.keyframes ?: emptyList())
+                val startOffsetMs = if (isCameraMode) 0L else (selectedClip?.timelineStartMs ?: 0L)
+                MotionCurveEditor(
+                    keyframes = keyframesSource,
+                    baseStartMs = startOffsetMs,
+                    playheadMs = playheadMs,
+                    isCameraMode = isCameraMode,
+                    onUpdateKeyframeCurve = onUpdateKeyframeCurve
                 )
             }
-        } else {
-            val keyframesSource = if (isCameraMode) cameraKeyframes else (selectedClip?.keyframes ?: emptyList())
-            val startOffsetMs = if (isCameraMode) 0L else (selectedClip?.timelineStartMs ?: 0L)
-            MotionCurveEditor(
-                keyframes = keyframesSource,
-                baseStartMs = startOffsetMs,
-                playheadMs = playheadMs,
-                isCameraMode = isCameraMode,
-                onUpdateKeyframeCurve = onUpdateKeyframeCurve
+        }
+    }
+}
+
+@Composable
+private fun FocusedKeyframeTrackStrip(
+    selectedClip: Clip?,
+    cameraKeyframes: List<TransformKeyframe>,
+    isCameraMode: Boolean,
+    projectDurationMs: Long,
+    playheadMs: Long,
+    hasKeyframeAtPlayhead: Boolean,
+    onSeek: (Long) -> Unit,
+    onToggleKeyframe: () -> Unit
+) {
+    val startMs = if (isCameraMode) 0L else (selectedClip?.timelineStartMs ?: 0L)
+    val durationMs = if (isCameraMode) projectDurationMs else (selectedClip?.durationMs ?: 1000L)
+    val keyframes = if (isCameraMode) cameraKeyframes else (selectedClip?.keyframes ?: emptyList())
+
+    val stripColor = if (isCameraMode) {
+        Color(0xFF5D4037)
+    } else {
+        when (selectedClip?.mediaType) {
+            MediaType.VIDEO -> Color(0xFF1E88E5)
+            MediaType.IMAGE -> Color(0xFF43A047)
+            MediaType.TEXT -> Color(0xFFFB8C00)
+            MediaType.AUDIO -> Color(0xFF8E24AA)
+            null -> Color(0xFF2E2E2E)
+        }
+    }
+
+    val density = LocalDensity.current
+    val pixelsPerSecondDp = 64.dp
+    val pxPerMs = with(density) { pixelsPerSecondDp.toPx() } / 1000f
+    val currentPxPerMs by rememberUpdatedState(pxPerMs)
+    val currentStartMs by rememberUpdatedState(startMs)
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val scrollState = rememberScrollState()
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .height(52.dp)
+                .background(Color(0xFF101010), RoundedCornerShape(6.dp))
+                .border(0.5.dp, Color(0xFF2A2A2A), RoundedCornerShape(6.dp))
+        ) {
+            val halfWidth = maxWidth / 2
+            val stripWidthDp = with(density) { (durationMs * pxPerMs).toDp().coerceAtLeast(36.dp) }
+
+            LaunchedEffect(scrollState.value, scrollState.isScrollInProgress) {
+                if (scrollState.isScrollInProgress) {
+                    val relMs = (scrollState.value / currentPxPerMs).toLong().coerceIn(0L, currentDurationMs)
+                    currentOnSeek(currentStartMs + relMs)
+                }
+            }
+
+            LaunchedEffect(playheadMs, startMs, durationMs) {
+                if (!scrollState.isScrollInProgress) {
+                    val relMs = (playheadMs - startMs).coerceIn(0L, durationMs)
+                    scrollState.scrollTo((relMs * pxPerMs).toInt())
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(scrollState)
+            ) {
+                Spacer(modifier = Modifier.width(halfWidth))
+
+                Column(
+                    modifier = Modifier
+                        .width(stripWidthDp)
+                        .fillMaxHeight()
+                ) {
+                    // Mini Second Ticks
+                    val totalSecs = (durationMs / 1000L).toInt() + 1
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(16.dp)
+                            .background(Color(0xFF181818))
+                    ) {
+                        for (s in 0 until totalSecs) {
+                            val remainingMs = (durationMs - s * 1000L).coerceIn(0L, 1000L)
+                            if (remainingMs > 0L) {
+                                val cellDp = with(density) { (remainingMs * pxPerMs).toDp() }
+                                val labelSec = (startMs / 1000L) + s
+                                Box(
+                                    modifier = Modifier
+                                        .width(cellDp)
+                                        .fillMaxHeight()
+                                        .border(0.5.dp, Color(0xFF242424))
+                                        .padding(start = 3.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text("${labelSec}s", color = Color.Gray, fontSize = 8.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Clip / Camera Strip + Interactive Keyframe Diamonds
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .padding(vertical = 2.dp)
+                            .background(stripColor, RoundedCornerShape(5.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                    ) {
+                        Text(
+                            text = if (isCameraMode) "2D Camera Timeline" else (selectedClip?.title ?: ""),
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+
+                        val diamondSize = 9.dp
+                        val maxOffsetDp = (stripWidthDp - diamondSize - 4.dp).coerceAtLeast(2.dp)
+                        keyframes
+                            .filter { it.timeOffsetMs in 0L..durationMs }
+                            .forEach { kf ->
+                                val kfCenterDp = with(density) { (kf.timeOffsetMs * pxPerMs).toDp() }
+                                val clampedX = (kfCenterDp - (diamondSize / 2)).coerceIn(2.dp, maxOffsetDp)
+                                val isAtPlayhead = kotlin.math.abs((startMs + kf.timeOffsetMs) - playheadMs) <= 60L
+
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .offset(x = clampedX, y = (-3).dp)
+                                        .size(diamondSize)
+                                        .rotate(45f)
+                                        .background(if (isAtPlayhead) Color(0xFFFFD54F) else Color(0xFF03DAC5))
+                                        .border(1.dp, Color.White)
+                                        .clickable {
+                                            currentOnSeek(startMs + kf.timeOffsetMs)
+                                        }
+                                )
+                            }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(halfWidth))
+            }
+
+            // Fixed Center Cyan Needle
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(2.dp)
+                    .align(Alignment.Center)
+                    .background(Color(0xFF03DAC5))
+            )
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // Direct Keyframe Add / Remove Button inside the Tray
+        IconButton(
+            onClick = onToggleKeyframe,
+            modifier = Modifier
+                .size(38.dp)
+                .background(Color(0xFF222222), RoundedCornerShape(8.dp))
+                .border(
+                    0.5.dp,
+                    if (hasKeyframeAtPlayhead) Color(0xFF03DAC5) else Color(0xFF333333),
+                    RoundedCornerShape(8.dp)
+                )
+        ) {
+            Icon(
+                imageVector = if (hasKeyframeAtPlayhead) Icons.Default.Diamond else Icons.Outlined.Diamond,
+                contentDescription = if (hasKeyframeAtPlayhead) "Remove Keyframe" else "Add Keyframe",
+                tint = if (hasKeyframeAtPlayhead) Color(0xFF03DAC5) else Color(0xFFFFD54F),
+                modifier = Modifier.size(20.dp)
             )
         }
     }
@@ -209,7 +426,7 @@ private fun MotionCurveEditor(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp)
+                .height(130.dp)
                 .background(Color(0xFF101010), RoundedCornerShape(8.dp))
                 .border(0.5.dp, Color(0xFF2A2A2A), RoundedCornerShape(8.dp))
                 .padding(16.dp),
@@ -217,9 +434,9 @@ private fun MotionCurveEditor(
         ) {
             Text(
                 text = if (isCameraMode) {
-                    "Add at least 2 camera keyframes (◇+) along the timeline to shape camera curves."
+                    "Scrub the track above and tap ◇+ at 2 timestamps to shape camera curves."
                 } else {
-                    "Add at least 2 keyframes (◇+) on this clip to shape motion curves between them."
+                    "Scrub the clip track above and tap ◇+ at 2 timestamps to shape motion curves."
                 },
                 color = Color.Gray,
                 fontSize = 12.sp,
@@ -333,7 +550,7 @@ private fun CubicBezierGraph(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(175.dp)
+            .height(150.dp)
             .background(Color(0xFF101010), RoundedCornerShape(8.dp))
             .border(0.5.dp, Color(0xFF2B2B2B), RoundedCornerShape(8.dp))
     ) {
@@ -524,7 +741,7 @@ private fun TransformRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp),
+            .height(36.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
