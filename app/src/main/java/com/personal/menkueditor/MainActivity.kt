@@ -126,7 +126,7 @@ fun EditorStudioScreen() {
 
     DisposableEffect(exoPlayer) {
         onDispose {
-            exoPlayer.clearVideoTextureView(null)
+            exoPlayer.clearVideoSurface()
             exoPlayer.release()
         }
     }
@@ -481,12 +481,30 @@ fun EditorStudioScreen() {
         }
     }
 
-    val activeVideoClip = project.clips.find {
-        it.mediaType == MediaType.VIDEO &&
-            it.sourceUri.isNotEmpty() &&
-            playheadMs >= it.timelineStartMs &&
-            playheadMs < (it.timelineStartMs + it.durationMs)
-    }
+    val trackZMap = project.tracks.associate { it.id to it.zIndex }
+
+    val activeVideoClip = project.clips
+        .filter {
+            it.mediaType == MediaType.VIDEO &&
+                it.sourceUri.isNotEmpty() &&
+                playheadMs >= it.timelineStartMs &&
+                playheadMs < (it.timelineStartMs + it.durationMs)
+        }
+        .maxByOrNull { trackZMap[it.trackId] ?: 0 }
+
+    val visibleLayers = project.clips
+        .filter { clip ->
+            playheadMs >= clip.timelineStartMs &&
+                playheadMs < (clip.timelineStartMs + clip.durationMs)
+        }
+        .sortedBy { trackZMap[it.trackId] ?: 0 }
+        .map { clip ->
+            RenderLayerData(
+                clip = clip,
+                transform = getAnimatedTransform(clip, playheadMs),
+                isPrimaryVideo = (clip.id == activeVideoClip?.id)
+            )
+        }
 
     // Playback Engine
     LaunchedEffect(isPlaying) {
@@ -502,12 +520,15 @@ fun EditorStudioScreen() {
             val delta = now - lastWallTime
             lastWallTime = now
 
-            val currentVideo = project.clips.find {
-                it.mediaType == MediaType.VIDEO &&
-                    it.sourceUri.isNotEmpty() &&
-                    playheadMs >= it.timelineStartMs &&
-                    playheadMs < (it.timelineStartMs + it.durationMs)
-            }
+            val currentTrackZ = project.tracks.associate { it.id to it.zIndex }
+            val currentVideo = project.clips
+                .filter {
+                    it.mediaType == MediaType.VIDEO &&
+                        it.sourceUri.isNotEmpty() &&
+                        playheadMs >= it.timelineStartMs &&
+                        playheadMs < (it.timelineStartMs + it.durationMs)
+                }
+                .maxByOrNull { currentTrackZ[it.trackId] ?: 0 }
 
             if (currentVideo != null) {
                 if (loadedVideoUri != currentVideo.sourceUri) {
@@ -1191,10 +1212,10 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas (With 2D Virtual Camera View Matrix + Live Keyframe Motion!)
+        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor!)
         PreviewCanvas(
             exoPlayer = exoPlayer,
-            activeVideoClip = activeVideoClip,
+            visibleLayers = visibleLayers,
             selectedClip = animatedSelectedClip,
             camera = animatedCamera,
             isCameraMode = isCameraMode,
