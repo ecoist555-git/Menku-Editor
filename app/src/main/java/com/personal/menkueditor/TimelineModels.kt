@@ -137,6 +137,7 @@ data class Clip(
     var durationMs: Long,
 
     var sourceStartMs: Long = 0L,
+    var sourceDurationMs: Long = Long.MAX_VALUE,
 
     // Base Transform & Keyframe Animation Track
     var transform: ClipTransform = ClipTransform(),
