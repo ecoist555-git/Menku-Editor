@@ -104,13 +104,34 @@ object TransitionRegistry {
                 }
                 vec4 transition(vec2 uv, float p) {
                     float e = p * p * (3.0 - 2.0 * p);
-                    float n = burnNoise(uv * 3.5 + vec2(e * 1.4, -e * 0.9)) * 0.65
-                            + burnNoise(uv * 8.0 - vec2(e * 2.1, e * 1.2)) * 0.35;
-                    float peak = 1.0 - abs(e - 0.5) * 2.0;
-                    float burnAmt = clamp((peak * 1.45) - (1.0 - n) * 0.65, 0.0, 1.0);
-                    vec4 base = (e < 0.5) ? texture2D(uFromTex, uv) : texture2D(uToTex, uv);
-                    vec3 fireCol = mix(vec3(1.0, 0.28, 0.04), vec3(1.0, 0.92, 0.65), burnAmt);
-                    return vec4(mix(base.rgb, base.rgb + fireCol * 1.15, burnAmt), base.a);
+                    vec2 d = (uv - 0.5) * vec2(1.777, 1.0);
+                    float dist = length(d);
+
+                    vec2 nUv = vec2(uv.x * 1.777, uv.y);
+                    float n = burnNoise(nUv * 4.2 + vec2(1.2, 2.4)) * 0.48
+                            + burnNoise(nUv * 9.5 + vec2(4.7, 1.3)) * 0.27
+                            + burnNoise(nUv * 21.0 + vec2(8.1, 5.9)) * 0.16
+                            + burnNoise(nUv * 46.0 + vec2(2.3, 9.1)) * 0.09;
+
+                    float burnField = dist + (1.0 - n) * 0.54;
+                    float front = mix(-0.08, 1.64, e);
+                    float delta = burnField - front;
+
+                    vec4 fromCol = texture2D(uFromTex, uv);
+                    vec4 toCol = texture2D(uToTex, uv);
+
+                    if (delta <= -0.025) return toCol;
+                    if (delta >= 0.068) return fromCol;
+
+                    if (delta > 0.042) {
+                        float cAmt = 1.0 - smoothstep(0.042, 0.068, delta);
+                        return vec4(mix(fromCol.rgb, vec3(0.08, 0.03, 0.01), cAmt * 0.88), fromCol.a);
+                    }
+
+                    float heat = 1.0 - clamp((delta + 0.025) / 0.067, 0.0, 1.0);
+                    vec3 ember = mix(vec3(1.0, 0.24, 0.02), vec3(1.0, 0.92, 0.12), heat);
+                    float edgeAlpha = smoothstep(-0.025, -0.008, delta);
+                    return mix(toCol, vec4(ember, max(fromCol.a, toCol.a)), edgeAlpha);
                 }
             """.trimIndent()
         ),
