@@ -561,6 +561,52 @@ fun EditorStudioScreen() {
 
             val spec = TransitionRegistry.findById(inClip.transitionId) ?: return@mapNotNull null
             val progress = ((playheadMs - windowStart) / effectiveDur.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+            val inTrackZ = trackZMap[inClip.trackId] ?: 0
+
+            // Sample outgoing below-layers just BEFORE transition starts, and incoming below-layers AT/AFTER cut!
+            val outgoingSampleMs = if (windowStart == 0L) -1L else (windowStart - 60L).coerceAtLeast(0L)
+            val incomingSampleMs = maxOf(
+                playheadMs,
+                (inClip.timelineStartMs + 60L).coerceAtMost(inClip.timelineStartMs + inClip.durationMs - 1L)
+            )
+
+            val outgoingBelow = if (inClip.applyTransitionToLayersBelow && outgoingSampleMs >= 0L) {
+                project.clips
+                    .filter { clip ->
+                        val z = trackZMap[clip.trackId] ?: 0
+                        z < inTrackZ &&
+                            outgoingSampleMs >= clip.timelineStartMs &&
+                            outgoingSampleMs < (clip.timelineStartMs + clip.durationMs)
+                    }
+                    .sortedBy { trackZMap[it.trackId] ?: 0 }
+                    .map { clip ->
+                        RenderLayerData(
+                            clip = clip,
+                            transform = getAnimatedTransform(clip, outgoingSampleMs),
+                            zIndex = trackZMap[clip.trackId] ?: 0,
+                            isPrimaryVideo = false
+                        )
+                    }
+            } else emptyList()
+
+            val incomingBelow = if (inClip.applyTransitionToLayersBelow) {
+                project.clips
+                    .filter { clip ->
+                        val z = trackZMap[clip.trackId] ?: 0
+                        z < inTrackZ &&
+                            incomingSampleMs >= clip.timelineStartMs &&
+                            incomingSampleMs < (clip.timelineStartMs + clip.durationMs)
+                    }
+                    .sortedBy { trackZMap[it.trackId] ?: 0 }
+                    .map { clip ->
+                        RenderLayerData(
+                            clip = clip,
+                            transform = getAnimatedTransform(clip, incomingSampleMs),
+                            zIndex = trackZMap[clip.trackId] ?: 0,
+                            isPrimaryVideo = (clip.id == activeVideoClip?.id)
+                        )
+                    }
+            } else emptyList()
 
             ActiveTransitionState(
                 spec = spec,
@@ -568,11 +614,13 @@ fun EditorStudioScreen() {
                 applyToLayersBelow = inClip.applyTransitionToLayersBelow,
                 incomingClip = inClip,
                 incomingTransform = getAnimatedTransform(inClip, playheadMs),
-                incomingTrackZ = trackZMap[inClip.trackId] ?: 0,
+                incomingTrackZ = inTrackZ,
                 incomingIsPrimaryVideo = (inClip.id == activeVideoClip?.id),
                 outgoingClip = outgoing,
                 outgoingTransform = outgoing?.let { getAnimatedTransform(it, playheadMs) },
-                outgoingIsPrimaryVideo = (outgoing != null && outgoing.id == activeVideoClip?.id)
+                outgoingIsPrimaryVideo = (outgoing != null && outgoing.id == activeVideoClip?.id),
+                outgoingBelowLayers = outgoingBelow,
+                incomingBelowLayers = incomingBelow
             )
         }
         .maxByOrNull { it.incomingTrackZ }
