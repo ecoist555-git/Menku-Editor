@@ -53,7 +53,8 @@ private fun deepCopyProject(source: Project): Project {
             clip.copy(
                 transform = clip.transform.copy(),
                 keyframes = clip.keyframes.map { it.copy() }.toMutableList(),
-                dropShadow = clip.dropShadow.copy()
+                dropShadow = clip.dropShadow.copy(),
+                chromaKey = clip.chromaKey.copy()
             )
         }.toMutableList()
     )
@@ -181,6 +182,7 @@ fun EditorStudioScreen() {
     var showLogsDialog by remember { mutableStateOf(false) }
     var showTransformTray by remember { mutableStateOf(false) }
     var showTransitionTray by remember { mutableStateOf(false) }
+    var showEffectsTray by remember { mutableStateOf(false) }
     var isCameraMode by remember { mutableStateOf(false) }
     var showCameraTray by remember { mutableStateOf(false) }
     var isSnappingEnabled by remember { mutableStateOf(true) }
@@ -235,6 +237,7 @@ fun EditorStudioScreen() {
         if (selectedClipId == null) {
             showTransformTray = false
             showTransitionTray = false
+            showEffectsTray = false
         }
         AppLogger.log("HISTORY", "Undo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
     }
@@ -258,6 +261,7 @@ fun EditorStudioScreen() {
         if (selectedClipId == null) {
             showTransformTray = false
             showTransitionTray = false
+            showEffectsTray = false
         }
         AppLogger.log("HISTORY", "Redo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
     }
@@ -498,6 +502,30 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips)
     }
 
+    fun onUpdateClipChromaKey(newChroma: ChromaKey) {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val changedDiscrete = selected.chromaKey.isEnabled != newChroma.isEnabled ||
+            selected.chromaKey.colorHex != newChroma.colorHex
+        pushUndoSnapshot(isContinuous = !changedDiscrete)
+
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == selected.id) clip.copy(chromaKey = newChroma.copy()) else clip
+        }.toMutableList()
+        project = project.copy(clips = updatedClips)
+    }
+
+    fun onUpdateClipDropShadow(newShadow: DropShadow) {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val changedDiscrete = selected.dropShadow.isEnabled != newShadow.isEnabled ||
+            selected.dropShadow.colorHex != newShadow.colorHex
+        pushUndoSnapshot(isContinuous = !changedDiscrete)
+
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == selected.id) clip.copy(dropShadow = newShadow.copy()) else clip
+        }.toMutableList()
+        project = project.copy(clips = updatedClips)
+    }
+
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
         return project.clips.any {
@@ -546,12 +574,10 @@ fun EditorStudioScreen() {
             val effectiveDur: Long
 
             if (outgoing != null && !inIsRealVideo) {
-                // Midpoint straddle across seam for Photo / Text / Mixed cuts
                 val maxHalf = minOf(outgoing.durationMs / 2L, inClip.durationMs / 2L).coerceAtLeast(50L)
                 effectiveDur = inClip.transitionDurationMs.coerceIn(100L, maxHalf * 2L)
                 windowStart = inClip.timelineStartMs - (effectiveDur / 2L)
             } else {
-                // Entrance or Video-incoming transition
                 effectiveDur = inClip.transitionDurationMs.coerceIn(100L, inClip.durationMs)
                 windowStart = inClip.timelineStartMs
             }
@@ -563,7 +589,6 @@ fun EditorStudioScreen() {
             val progress = ((playheadMs - windowStart) / effectiveDur.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
             val inTrackZ = trackZMap[inClip.trackId] ?: 0
 
-            // Sample outgoing below-layers just BEFORE transition starts, and incoming below-layers AT/AFTER cut!
             val outgoingSampleMs = if (windowStart == 0L) -1L else (windowStart - 60L).coerceAtLeast(0L)
             val incomingSampleMs = maxOf(
                 playheadMs,
@@ -759,6 +784,7 @@ fun EditorStudioScreen() {
                             transform = c.transform.copy(),
                             keyframes = part2Kfs,
                             dropShadow = c.dropShadow.copy(),
+                            chromaKey = c.chromaKey.copy(),
                             transitionId = TransitionRegistry.NONE_ID,
                             applyTransitionToLayersBelow = false
                         )
@@ -777,6 +803,7 @@ fun EditorStudioScreen() {
         showCameraTray = false
         showTransformTray = false
         showTransitionTray = false
+        showEffectsTray = false
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
@@ -892,7 +919,8 @@ fun EditorStudioScreen() {
             timelineStartMs = newStart,
             transform = selected.transform.copy(),
             keyframes = selected.keyframes.map { it.copy(id = UUID.randomUUID().toString()) }.toMutableList(),
-            dropShadow = selected.dropShadow.copy()
+            dropShadow = selected.dropShadow.copy(),
+            chromaKey = selected.chromaKey.copy()
         )
         insertClipWithRipple(cloned)
         AppLogger.log("DUPLICATE", "Duplicated '${selected.title}' with ripple to ${newStart}ms")
@@ -963,6 +991,7 @@ fun EditorStudioScreen() {
             selectedClipId = null
             showTransformTray = false
             showTransitionTray = false
+            showEffectsTray = false
         }
         if (selectedTrackId == track.id) {
             selectedTrackId = updatedTracks.firstOrNull()?.id ?: ""
@@ -978,6 +1007,7 @@ fun EditorStudioScreen() {
         selectedClipId = null
         showTransformTray = false
         showTransitionTray = false
+        showEffectsTray = false
         project = project.copy(clips = updatedClips)
         AppLogger.log("CLIP", "Deleted clip: '${clip?.title}'")
     }
@@ -1014,6 +1044,7 @@ fun EditorStudioScreen() {
                 transform = selected.transform.copy(),
                 keyframes = part2Kfs,
                 dropShadow = selected.dropShadow.copy(),
+                chromaKey = selected.chromaKey.copy(),
                 transitionId = TransitionRegistry.NONE_ID,
                 applyTransitionToLayersBelow = false
             )
@@ -1351,7 +1382,7 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor + Midpoint Transitions!)
+        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor + Transitions + Chroma Key + Shadow!)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             visibleLayers = visibleLayers,
@@ -1402,7 +1433,7 @@ fun EditorStudioScreen() {
             }
         )
 
-        // 3. Middle Area: Docked Camera / Transform / Transition Tray or TimelineView
+        // 3. Middle Area: Docked Camera / Transform / Transition / Effects Tray or TimelineView
         if (isCameraMode && showCameraTray) {
             TransformTray(
                 selectedClip = null,
@@ -1464,6 +1495,16 @@ fun EditorStudioScreen() {
                     .fillMaxWidth()
                     .weight(0.58f)
             )
+        } else if (showEffectsTray && selectedClip != null) {
+            EffectsTray(
+                selectedClip = selectedClip,
+                onUpdateChromaKey = { onUpdateClipChromaKey(it) },
+                onUpdateDropShadow = { onUpdateClipDropShadow(it) },
+                onClose = { showEffectsTray = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.58f)
+            )
         } else {
             TimelineView(
                 project = project,
@@ -1491,6 +1532,7 @@ fun EditorStudioScreen() {
                     } else {
                         showTransformTray = false
                         showTransitionTray = false
+                        showEffectsTray = false
                     }
                 },
                 onSelectTrack = { trackId ->
@@ -1513,6 +1555,7 @@ fun EditorStudioScreen() {
                     isCameraMode = false
                     showCameraTray = false
                     showTransformTray = false
+                    showEffectsTray = false
                     selectedClipId = clipId
                     project.clips.find { it.id == clipId }?.let { c ->
                         selectedTrackId = c.trackId
@@ -1536,6 +1579,7 @@ fun EditorStudioScreen() {
                 selectedClipId = null
                 showTransformTray = false
                 showTransitionTray = false
+                showEffectsTray = false
             },
             onPickVideo = { videoPickerLauncher.launch("video/*") },
             onPickImage = { imagePickerLauncher.launch("image/*") },
@@ -1544,6 +1588,7 @@ fun EditorStudioScreen() {
                 selectedClipId = null
                 showTransformTray = false
                 showTransitionTray = false
+                showEffectsTray = false
                 isCameraMode = true
                 showCameraTray = true
                 AppLogger.log("CAMERA", "Entered 2D Virtual Camera mode")
@@ -1565,11 +1610,18 @@ fun EditorStudioScreen() {
             onSplit = { splitSelectedClip() },
             onTransform = {
                 showTransitionTray = false
+                showEffectsTray = false
                 showTransformTray = !showTransformTray
             },
             onTransition = {
                 showTransformTray = false
+                showEffectsTray = false
                 showTransitionTray = !showTransitionTray
+            },
+            onEffects = {
+                showTransformTray = false
+                showTransitionTray = false
+                showEffectsTray = !showEffectsTray
             },
             onReplace = {
                 val selected = project.clips.find { it.id == selectedClipId }
