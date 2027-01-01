@@ -89,8 +89,10 @@ object TransitionRegistry {
             id = "film_burn",
             name = "Film Burn",
             glslBody = """
-                float burnHash(vec2 st) {
-                    return fract(sin(dot(st, vec2(12.9, 78.2))) * 87.3);
+                float burnHash(vec2 p) {
+                    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    return fract((p3.x + p3.y) * p3.z);
                 }
                 float burnNoise(vec2 st) {
                     vec2 i = floor(st);
@@ -102,36 +104,53 @@ object TransitionRegistry {
                         u.y
                     );
                 }
+                vec2 rot2(vec2 p) {
+                    return vec2(p.x * 0.80 - p.y * 0.60, p.x * 0.60 + p.y * 0.80);
+                }
+                float burnFbm(vec2 p) {
+                    float v = 0.0;
+                    float a = 0.50;
+                    for (int i = 0; i < 4; i++) {
+                        v += a * burnNoise(p);
+                        p = rot2(p) * 2.05 + vec2(3.7, 1.9);
+                        a *= 0.50;
+                    }
+                    return v;
+                }
                 vec4 transition(vec2 uv, float p) {
                     float e = p * p * (3.0 - 2.0 * p);
                     vec2 d = (uv - 0.5) * vec2(1.777, 1.0);
                     float dist = length(d);
 
                     vec2 nUv = vec2(uv.x * 1.777, uv.y);
-                    float n = burnNoise(nUv * 4.2 + vec2(1.2, 2.4)) * 0.48
-                            + burnNoise(nUv * 9.5 + vec2(4.7, 1.3)) * 0.27
-                            + burnNoise(nUv * 21.0 + vec2(8.1, 5.9)) * 0.16
-                            + burnNoise(nUv * 46.0 + vec2(2.3, 9.1)) * 0.09;
+                    vec2 warp = vec2(
+                        burnNoise(nUv * 3.8 + vec2(1.7, 4.2)),
+                        burnNoise(nUv * 3.8 + vec2(6.3, 2.1))
+                    );
+                    float n = burnFbm(nUv * 4.2 + warp * 1.35);
+                    float spark = burnNoise(nUv * 34.0 + warp * 3.0) * 0.60
+                                + burnNoise(nUv * 68.0 - vec2(e * 2.0, 1.5)) * 0.40;
 
-                    float burnField = dist + (1.0 - n) * 0.54;
-                    float front = mix(-0.08, 1.64, e);
+                    float burnField = dist + (1.0 - n) * 0.65;
+                    float front = mix(-0.07, 1.72, e);
                     float delta = burnField - front;
 
                     vec4 fromCol = texture2D(uFromTex, uv);
                     vec4 toCol = texture2D(uToTex, uv);
 
-                    if (delta <= -0.025) return toCol;
-                    if (delta >= 0.068) return fromCol;
+                    if (delta <= -0.015) return toCol;
+                    if (delta >= 0.056) return fromCol;
 
-                    if (delta > 0.042) {
-                        float cAmt = 1.0 - smoothstep(0.042, 0.068, delta);
-                        return vec4(mix(fromCol.rgb, vec3(0.08, 0.03, 0.01), cAmt * 0.88), fromCol.a);
+                    if (delta > 0.036) {
+                        float sAmt = 1.0 - smoothstep(0.036, 0.056, delta);
+                        return vec4(mix(fromCol.rgb, vec3(0.20, 0.04, 0.01), sAmt * 0.85), fromCol.a);
                     }
 
-                    float heat = 1.0 - clamp((delta + 0.025) / 0.067, 0.0, 1.0);
-                    vec3 ember = mix(vec3(1.0, 0.24, 0.02), vec3(1.0, 0.92, 0.12), heat);
-                    float edgeAlpha = smoothstep(-0.025, -0.008, delta);
-                    return mix(toCol, vec4(ember, max(fromCol.a, toCol.a)), edgeAlpha);
+                    float heat = 1.0 - clamp((delta + 0.015) / 0.051, 0.0, 1.0);
+                    float flameMix = clamp(heat * 0.65 + spark * 0.60, 0.0, 1.0);
+                    vec3 fireCol = mix(vec3(1.0, 0.28, 0.02), vec3(1.0, 0.94, 0.14), flameMix);
+                    float innerMask = smoothstep(-0.015, 0.004, delta);
+                    return mix(toCol, vec4(fireCol, max(fromCol.a, toCol.a)), innerMask);
                 }
             """.trimIndent()
         ),
