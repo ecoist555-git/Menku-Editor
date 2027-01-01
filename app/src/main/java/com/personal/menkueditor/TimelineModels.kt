@@ -110,10 +110,17 @@ data class TransformKeyframe(
 
 data class DropShadow(
     var isEnabled: Boolean = false,
-    var colorHex: String = "#80000000",
+    var colorHex: String = "#B0000000",
     var offsetX: Float = 8f,
     var offsetY: Float = 8f,
     var blurRadius: Float = 10f
+)
+
+data class ChromaKey(
+    var isEnabled: Boolean = false,
+    var colorHex: String = "#00FF00",
+    var similarity: Float = 0.35f,
+    var smoothness: Float = 0.10f
 )
 
 data class ClipTransform(
@@ -143,6 +150,7 @@ data class Clip(
     var transform: ClipTransform = ClipTransform(),
     var keyframes: MutableList<TransformKeyframe> = mutableListOf(),
     var dropShadow: DropShadow = DropShadow(),
+    var chromaKey: ChromaKey = ChromaKey(),
 
     // Built-in & Compound Entry Transition
     var transitionId: String = TransitionRegistry.NONE_ID,
