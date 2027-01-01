@@ -1,6 +1,6 @@
 package com.personal.menkueditor
 
-import android.view.TextureView
+import android.opengl.GLSurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -8,20 +8,21 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import java.util.Locale
 import kotlin.math.abs
@@ -29,7 +30,7 @@ import kotlin.math.abs
 @Composable
 fun PreviewCanvas(
     exoPlayer: ExoPlayer,
-    activeVideoClip: Clip?,
+    visibleLayers: List<RenderLayerData>,
     selectedClip: Clip?,
     camera: VirtualCamera = VirtualCamera(),
     isCameraMode: Boolean = false,
@@ -38,13 +39,54 @@ fun PreviewCanvas(
     onUpdateCamera: (deltaX: Float, deltaY: Float, deltaZoom: Float, deltaRot: Float) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current.density
+
     val currentOnUpdateTransform by rememberUpdatedState(onUpdateTransform)
     val currentOnUpdateCamera by rememberUpdatedState(onUpdateCamera)
     val currentSelectedClip by rememberUpdatedState(selectedClip)
     val currentCamera by rememberUpdatedState(camera)
     val currentIsCameraMode by rememberUpdatedState(isCameraMode)
     val currentSnappingEnabled by rememberUpdatedState(isSnappingEnabled)
+
+    var videoWidth by remember { mutableIntStateOf(16) }
+    var videoHeight by remember { mutableIntStateOf(9) }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoWidth = videoSize.width
+                    videoHeight = videoSize.height
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+        }
+    }
+
+    var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
+
+    val renderer = remember(context) {
+        GlVideoRenderer(
+            context = context,
+            onRequestRender = { glViewRef?.requestRender() },
+            onVideoSurfaceReady = { surface ->
+                glViewRef?.post {
+                    exoPlayer.setVideoSurface(surface)
+                }
+            }
+        )
+    }
+
+    DisposableEffect(renderer) {
+        onDispose {
+            exoPlayer.clearVideoSurface()
+            renderer.release()
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -63,7 +105,22 @@ fun PreviewCanvas(
             Pair(containerWidth, containerWidth / targetRatio)
         }
 
-        // 16:9 Viewport Box (Clipped so zoomed/panned Virtual Camera stays cleanly framed)
+        // Push latest scene state to OpenGL Renderer on every change
+        SideEffect {
+            renderer.updateScene(
+                RenderSceneSnapshot(
+                    layers = visibleLayers,
+                    camera = camera,
+                    canvasWidthDp = canvasWidth.value,
+                    canvasHeightDp = canvasHeight.value,
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight
+                )
+            )
+            glViewRef?.requestRender()
+        }
+
+        // 16:9 Viewport Box
         Box(
             modifier = Modifier
                 .size(canvasWidth, canvasHeight)
@@ -96,7 +153,6 @@ fun PreviewCanvas(
                                 val stepY = dragAmount.y / density
 
                                 if (currentIsCameraMode) {
-                                    // Panning finger right shifts view right (camera moves left)
                                     rawX -= stepX
                                     rawY -= stepY
                                 } else {
@@ -125,7 +181,32 @@ fun PreviewCanvas(
                 },
             contentAlignment = Alignment.Center
         ) {
-            // --- 2D VIRTUAL CAMERA VIEW MATRIX (Zero GPU overhead) ---
+            // 1. Permanent OpenGL ES 2.0 Multi-Layer Surface
+            AndroidView(
+                factory = { ctx ->
+                    GLSurfaceView(ctx).apply {
+                        setEGLContextClientVersion(2)
+                        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+                        preserveEGLContextOnPause = true
+                        setRenderer(renderer)
+                        renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                        glViewRef = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Empty canvas hint when no layers exist at playhead
+            if (visibleLayers.isEmpty() && !isCameraMode) {
+                Text(
+                    text = "Tap a track, then '+ Video / Photo / Text'",
+                    color = Color.DarkGray,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            // 2. Transform Gizmo Overlay (Mirrors 2D Virtual Camera matrix)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -138,51 +219,6 @@ fun PreviewCanvas(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                // Video Surface
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            exoPlayer.setVideoTextureView(this)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Placeholder / Text overlay when no video is active
-                if (activeVideoClip == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "CANVAS PREVIEW (16:9)",
-                                color = Color.DarkGray,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            if (selectedClip != null) {
-                                Text(
-                                    text = "${selectedClip.title} (${selectedClip.mediaType})",
-                                    color = Color(0xFF03DAC5),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            } else {
-                                Text(
-                                    text = if (isCameraMode) "Drag canvas to pan 2D Camera" else "Tap a track, then '+ Media' to add video",
-                                    color = if (isCameraMode) Color(0xFFFFB74D) else Color.Gray,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // --- THE TRANSFORM GIZMO (4 Corner Dots + Rotation Arc Handle) ---
                 if (selectedClip != null && !isCameraMode) {
                     val t = selectedClip.transform
                     Box(
@@ -193,10 +229,9 @@ fun PreviewCanvas(
                                 scaleY = t.scale,
                                 rotationZ = t.rotation
                             )
-                            .size(160.dp, 90.dp) // Scalable bounding quad
+                            .size(160.dp, 90.dp)
                             .border(1.5.dp, Color(0xFF03DAC5))
                     ) {
-                        // 4 Corner Dots for scaling
                         GizmoDot(selectedClip.id, Modifier.align(Alignment.TopStart)) { delta ->
                             currentOnUpdateTransform(0f, 0f, -delta / 100f, 0f)
                         }
@@ -229,7 +264,7 @@ fun PreviewCanvas(
                 }
             }
 
-            // --- VIRTUAL CAMERA VIEWFINDER HUD OVERLAY ---
+            // 3. Virtual Camera Viewfinder HUD Overlay
             if (isCameraMode) {
                 Box(
                     modifier = Modifier
