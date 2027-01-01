@@ -146,6 +146,8 @@ class GlVideoRenderer(
 
     private var program2D = 0
     private var programOes = 0
+    private var programShadow2D = 0
+    private var programShadowOes = 0
 
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
@@ -193,7 +195,6 @@ class GlVideoRenderer(
 
     fun updateScene(snapshot: RenderSceneSnapshot) {
         scene = snapshot
-        // Queue background image decoding sequentially if needed
         snapshot.layers.forEach { layer ->
             queueImageDecodeIfNeeded(layer.clip)
         }
@@ -248,6 +249,8 @@ class GlVideoRenderer(
 
         program2D = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER_2D)
         programOes = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER_OES)
+        programShadow2D = buildProgram(SHADOW_VERTEX_SHADER, SHADOW_FRAGMENT_2D)
+        programShadowOes = buildProgram(SHADOW_VERTEX_SHADER, SHADOW_FRAGMENT_OES)
 
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
@@ -334,9 +337,6 @@ class GlVideoRenderer(
         val aboveLayers = otherLayers.filter { it.zIndex > trans.incomingTrackZ }
 
         if (trans.applyToLayersBelow) {
-            // COMPOUND TRANSITION:
-            // FBO A = outgoing below-layers state (from just before transition) + outgoing clip
-            // FBO B = incoming below-layers state (at/after cut) + incoming clip
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
             GLES20.glViewport(0, 0, fboA.width, fboA.height)
             GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -357,7 +357,6 @@ class GlVideoRenderer(
             for (layer in fboBBelow) drawLayer(layer, s)
             drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
 
-            // Composite Transition FBO A -> FBO B onto Screen
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -365,11 +364,9 @@ class GlVideoRenderer(
             GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             drawTransitionQuad(trans.spec, fboA.texId, fboB.texId, trans.progress)
 
-            // Draw layers above normally
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             for (layer in aboveLayers) drawLayer(layer, s)
         } else {
-            // SINGLE-LAYER TRANSITION: Below layers stay untouched; outgoing -> incoming blends
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
             GLES20.glViewport(0, 0, fboA.width, fboA.height)
             GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -383,7 +380,6 @@ class GlVideoRenderer(
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
 
-            // Draw Screen: Below layers -> Transition Quad -> Above layers
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -419,6 +415,7 @@ class GlVideoRenderer(
             texMatrix = videoTexMatrix,
             mvp = identityMatrix,
             alpha = 1f,
+            chromaKey = ChromaKey(isEnabled = false),
             vertices = ndcQuadVertices
         )
 
@@ -439,7 +436,6 @@ class GlVideoRenderer(
         val t = transform ?: clip.transform
 
         if (clip.mediaType == MediaType.VIDEO && clip.sourceUri.isNotEmpty() && !isPrimaryVideo) {
-            // Draw captured outgoing video frame if available
             if (snapshotVideoClipId == clip.id && videoSnapshotFbo.texId != 0) {
                 val aspect = if (snapshotVideoHeight > 0 && snapshotVideoWidth > 0) {
                     snapshotVideoWidth.toFloat() / snapshotVideoHeight.toFloat()
@@ -447,6 +443,20 @@ class GlVideoRenderer(
                     16f / 9f
                 }
                 val (qw, qh) = fitAspectInsideCanvas(aspect, s.canvasWidthDp, s.canvasHeightDp)
+                if (clip.dropShadow.isEnabled) {
+                    drawShadowQuad(
+                        program = programShadow2D,
+                        textureTarget = GLES20.GL_TEXTURE_2D,
+                        texId = videoSnapshotFbo.texId,
+                        texCoords = texCoordsOes,
+                        texMatrix = identityMatrix,
+                        transform = t,
+                        quadW = qw,
+                        quadH = qh,
+                        shadow = clip.dropShadow,
+                        chromaKey = clip.chromaKey
+                    )
+                }
                 drawQuad(
                     program = program2D,
                     textureTarget = GLES20.GL_TEXTURE_2D,
@@ -454,6 +464,7 @@ class GlVideoRenderer(
                     texCoords = texCoordsOes,
                     texMatrix = identityMatrix,
                     transform = t,
+                    chromaKey = clip.chromaKey,
                     quadW = qw,
                     quadH = qh
                 )
@@ -482,6 +493,22 @@ class GlVideoRenderer(
                 16f / 9f
             }
             val (qw, qh) = fitAspectInsideCanvas(aspect, s.canvasWidthDp, s.canvasHeightDp)
+
+            if (clip.dropShadow.isEnabled) {
+                drawShadowQuad(
+                    program = programShadowOes,
+                    textureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                    texId = oesTextureId,
+                    texCoords = texCoordsOes,
+                    texMatrix = videoTexMatrix,
+                    transform = t,
+                    quadW = qw,
+                    quadH = qh,
+                    shadow = clip.dropShadow,
+                    chromaKey = clip.chromaKey
+                )
+            }
+
             drawQuad(
                 program = programOes,
                 textureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
@@ -489,6 +516,7 @@ class GlVideoRenderer(
                 texCoords = texCoordsOes,
                 texMatrix = videoTexMatrix,
                 transform = t,
+                chromaKey = clip.chromaKey,
                 quadW = qw,
                 quadH = qh
             )
@@ -506,6 +534,21 @@ class GlVideoRenderer(
                     fitAspectInsideCanvas(aspect, s.canvasWidthDp, s.canvasHeightDp)
                 }
 
+                if (clip.dropShadow.isEnabled) {
+                    drawShadowQuad(
+                        program = programShadow2D,
+                        textureTarget = GLES20.GL_TEXTURE_2D,
+                        texId = tex.texId,
+                        texCoords = texCoords2D,
+                        texMatrix = identityMatrix,
+                        transform = t,
+                        quadW = qw,
+                        quadH = qh,
+                        shadow = clip.dropShadow,
+                        chromaKey = clip.chromaKey
+                    )
+                }
+
                 drawQuad(
                     program = program2D,
                     textureTarget = GLES20.GL_TEXTURE_2D,
@@ -513,11 +556,79 @@ class GlVideoRenderer(
                     texCoords = texCoords2D,
                     texMatrix = identityMatrix,
                     transform = t,
+                    chromaKey = clip.chromaKey,
                     quadW = qw,
                     quadH = qh
                 )
             }
         }
+    }
+
+    private fun drawShadowQuad(
+        program: Int,
+        textureTarget: Int,
+        texId: Int,
+        texCoords: FloatBuffer,
+        texMatrix: FloatArray,
+        transform: ClipTransform,
+        quadW: Float,
+        quadH: Float,
+        shadow: DropShadow,
+        chromaKey: ChromaKey
+    ) {
+        if (program == 0 || texId == 0) return
+
+        val scaledW = (transform.scale * quadW).coerceAtLeast(2f)
+        val scaledH = (transform.scale * quadH).coerceAtLeast(2f)
+        val blurDp = shadow.blurRadius.coerceIn(0f, 30f)
+        val padDp = blurDp + 2f
+        val shadowW = scaledW + padDp * 2f
+        val shadowH = scaledH + padDp * 2f
+
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, transform.x + shadow.offsetX, -(transform.y + shadow.offsetY), 0f)
+        Matrix.rotateM(modelMatrix, 0, -transform.rotation, 0f, 0f, 1f)
+        Matrix.scaleM(modelMatrix, 0, shadowW, shadowH, 1f)
+
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+
+        GLES20.glUseProgram(program)
+
+        val posLoc = GLES20.glGetAttribLocation(program, "aPosition")
+        val texLoc = GLES20.glGetAttribLocation(program, "aTexCoord")
+        val mvpLoc = GLES20.glGetUniformLocation(program, "uMvpMatrix")
+        val texMatLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
+        val expandLoc = GLES20.glGetUniformLocation(program, "uUvExpand")
+        val blurLoc = GLES20.glGetUniformLocation(program, "uBlurUv")
+        val shadowColLoc = GLES20.glGetUniformLocation(program, "uShadowColor")
+        val alphaLoc = GLES20.glGetUniformLocation(program, "uAlpha")
+        val samplerLoc = GLES20.glGetUniformLocation(program, "uTexture")
+
+        GLES20.glEnableVertexAttribArray(posLoc)
+        GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
+
+        GLES20.glEnableVertexAttribArray(texLoc)
+        GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texCoords)
+
+        GLES20.glUniformMatrix4fv(mvpLoc, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(texMatLoc, 1, false, texMatrix, 0)
+        GLES20.glUniform2f(expandLoc, shadowW / scaledW, shadowH / scaledH)
+        GLES20.glUniform2f(blurLoc, (blurDp / scaledW) * 0.65f, (blurDp / scaledH) * 0.65f)
+
+        val sRgba = parseColorRgba(shadow.colorHex, 0f, 0f, 0f, 0.7f)
+        GLES20.glUniform4f(shadowColLoc, sRgba[0], sRgba[1], sRgba[2], sRgba[3])
+        GLES20.glUniform1f(alphaLoc, transform.opacity.coerceIn(0f, 1f))
+
+        bindChromaUniforms(program, chromaKey)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(textureTarget, texId)
+        GLES20.glUniform1i(samplerLoc, 0)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisableVertexAttribArray(posLoc)
+        GLES20.glDisableVertexAttribArray(texLoc)
     }
 
     private fun drawTransitionQuad(spec: TransitionSpec, fromTexId: Int, toTexId: Int, progress: Float) {
@@ -592,6 +703,7 @@ class GlVideoRenderer(
         texCoords: FloatBuffer,
         texMatrix: FloatArray,
         transform: ClipTransform,
+        chromaKey: ChromaKey,
         quadW: Float,
         quadH: Float
     ) {
@@ -612,6 +724,7 @@ class GlVideoRenderer(
             texMatrix = texMatrix,
             mvp = mvpMatrix,
             alpha = transform.opacity.coerceIn(0f, 1f),
+            chromaKey = chromaKey,
             vertices = quadVertices
         )
     }
@@ -624,6 +737,7 @@ class GlVideoRenderer(
         texMatrix: FloatArray,
         mvp: FloatArray,
         alpha: Float,
+        chromaKey: ChromaKey,
         vertices: FloatBuffer
     ) {
         GLES20.glUseProgram(program)
@@ -645,6 +759,8 @@ class GlVideoRenderer(
         GLES20.glUniformMatrix4fv(texMatLoc, 1, false, texMatrix, 0)
         GLES20.glUniform1f(alphaLoc, alpha)
 
+        bindChromaUniforms(program, chromaKey)
+
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(textureTarget, texId)
         GLES20.glUniform1i(samplerLoc, 0)
@@ -653,6 +769,35 @@ class GlVideoRenderer(
 
         GLES20.glDisableVertexAttribArray(posLoc)
         GLES20.glDisableVertexAttribArray(texLoc)
+    }
+
+    private fun bindChromaUniforms(program: Int, chromaKey: ChromaKey) {
+        val enabledLoc = GLES20.glGetUniformLocation(program, "uChromaEnabled")
+        val colorLoc = GLES20.glGetUniformLocation(program, "uChromaColor")
+        val simLoc = GLES20.glGetUniformLocation(program, "uChromaSim")
+        val smoothLoc = GLES20.glGetUniformLocation(program, "uChromaSmooth")
+
+        if (enabledLoc >= 0) GLES20.glUniform1f(enabledLoc, if (chromaKey.isEnabled) 1f else 0f)
+        if (colorLoc >= 0) {
+            val rgb = parseColorRgba(chromaKey.colorHex, 0f, 1f, 0f, 1f)
+            GLES20.glUniform3f(colorLoc, rgb[0], rgb[1], rgb[2])
+        }
+        if (simLoc >= 0) GLES20.glUniform1f(simLoc, chromaKey.similarity.coerceIn(0.02f, 0.90f))
+        if (smoothLoc >= 0) GLES20.glUniform1f(smoothLoc, chromaKey.smoothness.coerceIn(0.01f, 0.50f))
+    }
+
+    private fun parseColorRgba(hex: String, defR: Float, defG: Float, defB: Float, defA: Float): FloatArray {
+        return try {
+            val c = Color.parseColor(hex)
+            floatArrayOf(
+                Color.red(c) / 255f,
+                Color.green(c) / 255f,
+                Color.blue(c) / 255f,
+                Color.alpha(c) / 255f
+            )
+        } catch (_: Exception) {
+            floatArrayOf(defR, defG, defB, defA)
+        }
     }
 
     private fun resolve2DTexture(clip: Clip): CachedGlTexture? {
@@ -766,7 +911,6 @@ class GlVideoRenderer(
             } catch (_: Exception) {
                 Color.WHITE
             }
-            setShadowLayer(6f, 2f, 2f, Color.argb(180, 0, 0, 0))
         }
         val textWidth = paint.measureText(text).coerceAtLeast(40f)
         val fm = paint.fontMetrics
@@ -822,6 +966,27 @@ class GlVideoRenderer(
     }
 
     companion object {
+        private const val CHROMA_KEY_GLSL = """
+            vec2 rgbToCbCr(vec3 rgb) {
+                float cb = -0.1687 * rgb.r - 0.3313 * rgb.g + 0.5000 * rgb.b;
+                float cr =  0.5000 * rgb.r - 0.4187 * rgb.g - 0.0813 * rgb.b;
+                return vec2(cb, cr);
+            }
+            vec4 applyChromaKey(vec4 col, vec3 keyRgb, float sim, float smoothAmt) {
+                vec2 cbcr = rgbToCbCr(col.rgb);
+                vec2 keyCbCr = rgbToCbCr(keyRgb);
+                float lumaWeight = step(length(keyCbCr), 0.08);
+                float lumaDiff = abs(dot(col.rgb - keyRgb, vec3(0.299, 0.587, 0.114)));
+                float dist = distance(cbcr, keyCbCr) + 0.45 * lumaDiff * lumaWeight;
+                float edge = max(smoothAmt, 0.01);
+                float mask = smoothstep(sim * 0.6, sim * 0.6 + edge, dist);
+                float spill = 1.0 - mask;
+                float luma = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+                vec3 despilled = mix(col.rgb, vec3(luma), spill * 0.45);
+                return vec4(despilled, col.a * mask);
+            }
+        """
+
         private const val VERTEX_SHADER = """
             uniform mat4 uMvpMatrix;
             uniform mat4 uTexMatrix;
@@ -848,9 +1013,17 @@ class GlVideoRenderer(
             precision mediump float;
             uniform sampler2D uTexture;
             uniform float uAlpha;
+            uniform float uChromaEnabled;
+            uniform vec3 uChromaColor;
+            uniform float uChromaSim;
+            uniform float uChromaSmooth;
             varying vec2 vTexCoord;
+            $CHROMA_KEY_GLSL
             void main() {
                 vec4 c = texture2D(uTexture, vTexCoord);
+                if (uChromaEnabled > 0.5) {
+                    c = applyChromaKey(c, uChromaColor, uChromaSim, uChromaSmooth);
+                }
                 gl_FragColor = vec4(c.rgb, c.a * uAlpha);
             }
         """
@@ -860,10 +1033,103 @@ class GlVideoRenderer(
             precision mediump float;
             uniform samplerExternalOES uTexture;
             uniform float uAlpha;
+            uniform float uChromaEnabled;
+            uniform vec3 uChromaColor;
+            uniform float uChromaSim;
+            uniform float uChromaSmooth;
             varying vec2 vTexCoord;
+            $CHROMA_KEY_GLSL
             void main() {
                 vec4 c = texture2D(uTexture, vTexCoord);
+                if (uChromaEnabled > 0.5) {
+                    c = applyChromaKey(c, uChromaColor, uChromaSim, uChromaSmooth);
+                }
                 gl_FragColor = vec4(c.rgb, c.a * uAlpha);
+            }
+        """
+
+        private const val SHADOW_VERTEX_SHADER = """
+            uniform mat4 uMvpMatrix;
+            uniform vec2 uUvExpand;
+            attribute vec4 aPosition;
+            attribute vec2 aTexCoord;
+            varying vec2 vRawUv;
+            void main() {
+                gl_Position = uMvpMatrix * aPosition;
+                vRawUv = (aTexCoord - 0.5) * uUvExpand + 0.5;
+            }
+        """
+
+        private const val SHADOW_FRAGMENT_2D = """
+            precision mediump float;
+            uniform sampler2D uTexture;
+            uniform mat4 uTexMatrix;
+            uniform vec2 uBlurUv;
+            uniform vec4 uShadowColor;
+            uniform float uAlpha;
+            uniform float uChromaEnabled;
+            uniform vec3 uChromaColor;
+            uniform float uChromaSim;
+            uniform float uChromaSmooth;
+            varying vec2 vRawUv;
+            $CHROMA_KEY_GLSL
+            float tapAlpha(vec2 uv) {
+                if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+                vec2 tUv = (uTexMatrix * vec4(uv, 0.0, 1.0)).xy;
+                vec4 c = texture2D(uTexture, tUv);
+                if (uChromaEnabled > 0.5) {
+                    c = applyChromaKey(c, uChromaColor, uChromaSim, uChromaSmooth);
+                }
+                return c.a;
+            }
+            void main() {
+                float a = tapAlpha(vRawUv) * 0.20;
+                a += tapAlpha(vRawUv + vec2( uBlurUv.x, 0.0)) * 0.12;
+                a += tapAlpha(vRawUv + vec2(-uBlurUv.x, 0.0)) * 0.12;
+                a += tapAlpha(vRawUv + vec2(0.0,  uBlurUv.y)) * 0.12;
+                a += tapAlpha(vRawUv + vec2(0.0, -uBlurUv.y)) * 0.12;
+                a += tapAlpha(vRawUv + vec2( uBlurUv.x,  uBlurUv.y)) * 0.08;
+                a += tapAlpha(vRawUv + vec2(-uBlurUv.x,  uBlurUv.y)) * 0.08;
+                a += tapAlpha(vRawUv + vec2( uBlurUv.x, -uBlurUv.y)) * 0.08;
+                a += tapAlpha(vRawUv + vec2(-uBlurUv.x, -uBlurUv.y)) * 0.08;
+                gl_FragColor = vec4(uShadowColor.rgb, uShadowColor.a * a * uAlpha);
+            }
+        """
+
+        private const val SHADOW_FRAGMENT_OES = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES uTexture;
+            uniform mat4 uTexMatrix;
+            uniform vec2 uBlurUv;
+            uniform vec4 uShadowColor;
+            uniform float uAlpha;
+            uniform float uChromaEnabled;
+            uniform vec3 uChromaColor;
+            uniform float uChromaSim;
+            uniform float uChromaSmooth;
+            varying vec2 vRawUv;
+            $CHROMA_KEY_GLSL
+            float tapAlpha(vec2 uv) {
+                if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+                vec2 tUv = (uTexMatrix * vec4(uv, 0.0, 1.0)).xy;
+                vec4 c = texture2D(uTexture, tUv);
+                if (uChromaEnabled > 0.5) {
+                    c = applyChromaKey(c, uChromaColor, uChromaSim, uChromaSmooth);
+                }
+                return c.a;
+            }
+            void main() {
+                float a = tapAlpha(vRawUv) * 0.20;
+                a += tapAlpha(vRawUv + vec2( uBlurUv.x, 0.0)) * 0.12;
+                a += tapAlpha(vRawUv + vec2(-uBlurUv.x, 0.0)) * 0.12;
+                a += tapAlpha(vRawUv + vec2(0.0,  uBlurUv.y)) * 0.12;
+                a += tapAlpha(vRawUv + vec2(0.0, -uBlurUv.y)) * 0.12;
+                a += tapAlpha(vRawUv + vec2( uBlurUv.x,  uBlurUv.y)) * 0.08;
+                a += tapAlpha(vRawUv + vec2(-uBlurUv.x,  uBlurUv.y)) * 0.08;
+                a += tapAlpha(vRawUv + vec2( uBlurUv.x, -uBlurUv.y)) * 0.08;
+                a += tapAlpha(vRawUv + vec2(-uBlurUv.x, -uBlurUv.y)) * 0.08;
+                gl_FragColor = vec4(uShadowColor.rgb, uShadowColor.a * a * uAlpha);
             }
         """
     }
