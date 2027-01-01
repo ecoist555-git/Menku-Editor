@@ -31,6 +31,8 @@ import kotlin.math.abs
 fun PreviewCanvas(
     exoPlayer: ExoPlayer,
     visibleLayers: List<RenderLayerData>,
+    activeTransition: ActiveTransitionState? = null,
+    shouldSnapshotPrimaryVideo: Boolean = false,
     selectedClip: Clip?,
     camera: VirtualCamera = VirtualCamera(),
     isCameraMode: Boolean = false,
@@ -105,11 +107,13 @@ fun PreviewCanvas(
             Pair(containerWidth, containerWidth / targetRatio)
         }
 
-        // Push latest scene state to OpenGL Renderer on every change
+        // Push latest scene state (including transitions & FBO snapshot flags) to OpenGL Renderer
         SideEffect {
             renderer.updateScene(
                 RenderSceneSnapshot(
                     layers = visibleLayers,
+                    activeTransition = activeTransition,
+                    shouldSnapshotPrimaryVideo = shouldSnapshotPrimaryVideo,
                     camera = camera,
                     canvasWidthDp = canvasWidth.value,
                     canvasHeightDp = canvasHeight.value,
