@@ -144,6 +144,9 @@ data class Clip(
     var keyframes: MutableList<TransformKeyframe> = mutableListOf(),
     var dropShadow: DropShadow = DropShadow(),
 
+    // Built-in & Compound Entry Transition
+    var transitionId: String = TransitionRegistry.NONE_ID,
+    var transitionDurationMs: Long = 800L,
     var applyTransitionToLayersBelow: Boolean = false,
 
     var textContent: String = "",
