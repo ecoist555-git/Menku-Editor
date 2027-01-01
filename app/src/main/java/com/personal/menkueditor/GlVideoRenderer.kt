@@ -668,19 +668,39 @@ class GlVideoRenderer(
 
     private fun getOrBuildTransitionProgram(spec: TransitionSpec): Int {
         return transitionProgramCache[spec.id] ?: run {
-            val fragSrc = """
-                precision mediump float;
-                uniform sampler2D uFromTex;
-                uniform sampler2D uToTex;
-                uniform float uProgress;
-                varying vec2 vTexCoord;
+            val fragSrc = if (spec.isGlTransitionsFormat) {
+                """
+                    precision mediump float;
+                    uniform sampler2D uFromTex;
+                    uniform sampler2D uToTex;
+                    uniform float uProgress;
+                    varying vec2 vTexCoord;
+                    #define progress clamp(uProgress, 0.0, 1.0)
+                    const float ratio = 1.7777778;
+                    vec4 getFromColor(vec2 uv) { return texture2D(uFromTex, uv); }
+                    vec4 getToColor(vec2 uv) { return texture2D(uToTex, uv); }
 
-                ${spec.glslBody}
+                    ${spec.glslBody}
 
-                void main() {
-                    gl_FragColor = transition(vTexCoord, clamp(uProgress, 0.0, 1.0));
-                }
-            """.trimIndent()
+                    void main() {
+                        gl_FragColor = transition(vTexCoord);
+                    }
+                """.trimIndent()
+            } else {
+                """
+                    precision mediump float;
+                    uniform sampler2D uFromTex;
+                    uniform sampler2D uToTex;
+                    uniform float uProgress;
+                    varying vec2 vTexCoord;
+
+                    ${spec.glslBody}
+
+                    void main() {
+                        gl_FragColor = transition(vTexCoord, clamp(uProgress, 0.0, 1.0));
+                    }
+                """.trimIndent()
+            }
             val prog = buildProgram(TRANSITION_VERTEX_SHADER, fragSrc)
             transitionProgramCache[spec.id] = prog
             prog
@@ -962,6 +982,11 @@ class GlVideoRenderer(
         val shader = GLES20.glCreateShader(type)
         GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            AppLogger.log("GL_SHADER_ERR", GLES20.glGetShaderInfoLog(shader))
+        }
         return shader
     }
 
