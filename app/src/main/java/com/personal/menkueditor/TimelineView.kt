@@ -486,7 +486,8 @@ private fun findNearestSnapTarget(
     allClips: List<Clip>,
     playheadMs: Long,
     snapWindowMs: Long,
-    includeZero: Boolean = true
+    includeZero: Boolean = true,
+    includeClipEnds: Boolean = false
 ): Long? {
     var bestTarget: Long? = null
     var bestDist = Long.MAX_VALUE
@@ -501,10 +502,12 @@ private fun findNearestSnapTarget(
 
     if (includeZero) checkCandidate(0L)
     checkCandidate(playheadMs)
-    // Only snap to the beginning of other clips (never their end)
     allClips.forEach { other ->
         if (other.id != clipId) {
             checkCandidate(other.timelineStartMs)
+            if (includeClipEnds) {
+                checkCandidate(other.timelineStartMs + other.durationMs)
+            }
         }
     }
     return bestTarget
@@ -620,7 +623,8 @@ fun TrackLane(
                                             allClips = currentAllClips,
                                             playheadMs = currentPlayhead,
                                             snapWindowMs = snapWindowMs,
-                                            includeZero = true
+                                            includeZero = true,
+                                            includeClipEnds = false
                                         )?.coerceIn(leftEnd, maxStart)
                                     } else null
 
@@ -637,6 +641,27 @@ fun TrackLane(
                         )
                     }
             ) {
+                // Transition Window Overlay Shading on Left Edge
+                if (clip.transitionId != TransitionRegistry.NONE_ID) {
+                    val effectiveTransMs = clip.transitionDurationMs.coerceIn(100L, clip.durationMs)
+                    val transWidthDp = with(density) { (effectiveTransMs * pxPerMs).toDp() }
+                        .coerceIn(6.dp, clipWidthDp)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(transWidthDp)
+                            .fillMaxHeight()
+                            .background(
+                                color = if (clip.applyTransitionToLayersBelow) {
+                                    Color(0xFFCE93D8).copy(alpha = 0.45f)
+                                } else {
+                                    Color(0xFF7E57C2).copy(alpha = 0.40f)
+                                },
+                                shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)
+                            )
+                    )
+                }
+
                 val textStartPad = if (isSelected) 16.dp else 6.dp
                 val textEndPad = if (isSelected) 16.dp else 6.dp
 
@@ -674,7 +699,7 @@ fun TrackLane(
                         )
                     }
 
-                // LEFT & RIGHT TRIM HANDLES (Visible on selected clip)
+                // LEFT & RIGHT TRIM HANDLES (Visible on selected clip; snap to clip starts & ends!)
                 if (isSelected) {
                     // Left Trim Handle
                     Box(
@@ -718,7 +743,8 @@ fun TrackLane(
                                                     allClips = currentAllClips,
                                                     playheadMs = currentPlayhead,
                                                     snapWindowMs = snapWindowMs,
-                                                    includeZero = true
+                                                    includeZero = true,
+                                                    includeClipEnds = true
                                                 )?.coerceIn(minStart, maxStart)
                                             } else null
 
@@ -798,7 +824,8 @@ fun TrackLane(
                                                     allClips = currentAllClips,
                                                     playheadMs = currentPlayhead,
                                                     snapWindowMs = snapWindowMs,
-                                                    includeZero = false
+                                                    includeZero = false,
+                                                    includeClipEnds = true
                                                 )?.coerceIn(minEnd, maxEnd)
                                             } else null
 
