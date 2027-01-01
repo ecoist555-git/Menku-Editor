@@ -43,7 +43,9 @@ data class ActiveTransitionState(
     val incomingIsPrimaryVideo: Boolean,
     val outgoingClip: Clip?,
     val outgoingTransform: ClipTransform?,
-    val outgoingIsPrimaryVideo: Boolean
+    val outgoingIsPrimaryVideo: Boolean,
+    val outgoingBelowLayers: List<RenderLayerData> = emptyList(),
+    val incomingBelowLayers: List<RenderLayerData> = emptyList()
 )
 
 data class RenderSceneSnapshot(
@@ -195,8 +197,12 @@ class GlVideoRenderer(
         snapshot.layers.forEach { layer ->
             queueImageDecodeIfNeeded(layer.clip)
         }
-        snapshot.activeTransition?.outgoingClip?.let { queueImageDecodeIfNeeded(it) }
-        snapshot.activeTransition?.incomingClip?.let { queueImageDecodeIfNeeded(it) }
+        snapshot.activeTransition?.let { trans ->
+            trans.outgoingClip?.let { queueImageDecodeIfNeeded(it) }
+            trans.incomingClip?.let { queueImageDecodeIfNeeded(it) }
+            trans.outgoingBelowLayers.forEach { queueImageDecodeIfNeeded(it.clip) }
+            trans.incomingBelowLayers.forEach { queueImageDecodeIfNeeded(it.clip) }
+        }
     }
 
     private fun queueImageDecodeIfNeeded(clip: Clip) {
@@ -328,26 +334,27 @@ class GlVideoRenderer(
         val aboveLayers = otherLayers.filter { it.zIndex > trans.incomingTrackZ }
 
         if (trans.applyToLayersBelow) {
-            // COMPOUND TRANSITION: Flatten underlying layers + outgoing/incoming into FBO A & FBO B
-            val incomingStartMs = trans.incomingClip?.timelineStartMs ?: 0L
-            val hasPriorBelow = belowLayers.any { it.clip.timelineStartMs < incomingStartMs }
-            val drawBelowInFboA = trans.outgoingClip != null || hasPriorBelow
-
+            // COMPOUND TRANSITION:
+            // FBO A = outgoing below-layers state (from just before transition) + outgoing clip
+            // FBO B = incoming below-layers state (at/after cut) + incoming clip
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
             GLES20.glViewport(0, 0, fboA.width, fboA.height)
             GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            if (drawBelowInFboA) {
-                for (layer in belowLayers) drawLayer(layer, s)
-            }
+            for (layer in trans.outgoingBelowLayers) drawLayer(layer, s)
             drawTransitionSide(trans.outgoingClip, trans.outgoingTransform, trans.incomingTrackZ, trans.outgoingIsPrimaryVideo, s)
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboB.fboId)
             GLES20.glViewport(0, 0, fboB.width, fboB.height)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            for (layer in belowLayers) drawLayer(layer, s)
+            val fboBBelow = if (trans.incomingBelowLayers.isNotEmpty() || trans.outgoingBelowLayers.isNotEmpty()) {
+                trans.incomingBelowLayers
+            } else {
+                belowLayers
+            }
+            for (layer in fboBBelow) drawLayer(layer, s)
             drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
 
             // Composite Transition FBO A -> FBO B onto Screen
