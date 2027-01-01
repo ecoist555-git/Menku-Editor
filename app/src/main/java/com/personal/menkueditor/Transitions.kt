@@ -48,19 +48,44 @@ object TransitionRegistry {
         ),
         TransitionSpec(
             id = "flash_flip",
-            name = "Flash Flip",
+            name = "3D Flip",
             glslBody = """
                 vec4 transition(vec2 uv, float p) {
-                    float e = p * p * (3.0 - 2.0 * p);
-                    float scaleX = max(abs(cos(e * 3.14159)), 0.02);
-                    vec2 fUv = vec2((uv.x - 0.5) / scaleX + 0.5, uv.y);
-                    vec4 col = vec4(0.0, 0.0, 0.0, 1.0);
-                    if (fUv.x >= 0.0 && fUv.x <= 1.0) {
-                        col = (e < 0.5) ? texture2D(uFromTex, fUv) : texture2D(uToTex, fUv);
-                    }
-                    float flash = 1.0 - abs(e - 0.5) * 2.0;
-                    flash = flash * flash * 0.9;
-                    return mix(col, vec4(1.0, 1.0, 1.0, col.a), flash);
+                    float e = p * p * p * (p * (p * 6.0 - 15.0) + 10.0);
+                    float angle = e * 3.14159265;
+                    float ca = cos(angle);
+                    float sa = sin(angle);
+
+                    float camZ = 2.6;
+                    float pushZ = -0.45 * sa;
+                    vec2 ndc = (uv - 0.5) * 2.0;
+
+                    float num = (pushZ - camZ) * ca;
+                    float den = ndc.x * sa - camZ * ca;
+                    if (abs(den) < 0.001) return vec4(0.0);
+
+                    float t = num / den;
+                    if (t <= 0.0) return vec4(0.0);
+
+                    float hx = t * ndc.x;
+                    float hy = t * ndc.y;
+                    float hz = camZ - t * camZ;
+
+                    float lx = hx * ca - (hz - pushZ) * sa;
+                    float ly = hy;
+
+                    float edgeX = 1.0 - smoothstep(0.990, 1.002, abs(lx));
+                    float edgeY = 1.0 - smoothstep(0.990, 1.002, abs(ly));
+                    float cardMask = edgeX * edgeY;
+                    if (cardMask <= 0.001) return vec4(0.0);
+
+                    vec2 cardUv = vec2(
+                        (ca >= 0.0) ? (lx * 0.5 + 0.5) : (-lx * 0.5 + 0.5),
+                        ly * 0.5 + 0.5
+                    );
+                    vec4 col = (ca >= 0.0) ? texture2D(uFromTex, cardUv) : texture2D(uToTex, cardUv);
+                    float shade = 0.52 + 0.48 * abs(ca);
+                    return vec4(col.rgb * shade * cardMask, col.a * cardMask);
                 }
             """.trimIndent()
         ),
