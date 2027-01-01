@@ -528,37 +528,54 @@ fun EditorStudioScreen() {
             )
         }
 
-    val activeTransitionClip = visibleClipsAtPlayhead
-        .filter { clip ->
-            if (clip.transitionId == TransitionRegistry.NONE_ID) return@filter false
-            val effectiveDur = clip.transitionDurationMs.coerceIn(100L, clip.durationMs)
-            playheadMs < (clip.timelineStartMs + effectiveDur)
-        }
-        .maxByOrNull { trackZMap[it.trackId] ?: 0 }
+    val activeTransition = project.clips
+        .asSequence()
+        .filter { it.transitionId != TransitionRegistry.NONE_ID }
+        .mapNotNull { inClip ->
+            val outgoing = project.clips
+                .filter {
+                    it.trackId == inClip.trackId &&
+                        it.id != inClip.id &&
+                        (it.timelineStartMs + it.durationMs) <= inClip.timelineStartMs &&
+                        kotlin.math.abs((it.timelineStartMs + it.durationMs) - inClip.timelineStartMs) <= 80L
+                }
+                .maxByOrNull { it.timelineStartMs }
 
-    val activeTransition = activeTransitionClip?.let { inClip ->
-        val spec = TransitionRegistry.findById(inClip.transitionId) ?: return@let null
-        val effectiveDur = inClip.transitionDurationMs.coerceIn(100L, inClip.durationMs).toFloat().coerceAtLeast(1f)
-        val progress = ((playheadMs - inClip.timelineStartMs) / effectiveDur).coerceIn(0f, 1f)
-        val outgoing = project.clips
-            .filter {
-                it.trackId == inClip.trackId &&
-                    it.id != inClip.id &&
-                    (it.timelineStartMs + it.durationMs) <= inClip.timelineStartMs &&
-                    kotlin.math.abs((it.timelineStartMs + it.durationMs) - inClip.timelineStartMs) <= 80L
+            val inIsRealVideo = inClip.mediaType == MediaType.VIDEO && inClip.sourceUri.isNotEmpty()
+            val windowStart: Long
+            val effectiveDur: Long
+
+            if (outgoing != null && !inIsRealVideo) {
+                // Midpoint straddle across seam for Photo / Text / Mixed cuts
+                val maxHalf = minOf(outgoing.durationMs / 2L, inClip.durationMs / 2L).coerceAtLeast(50L)
+                effectiveDur = inClip.transitionDurationMs.coerceIn(100L, maxHalf * 2L)
+                windowStart = inClip.timelineStartMs - (effectiveDur / 2L)
+            } else {
+                // Entrance or Video-incoming transition
+                effectiveDur = inClip.transitionDurationMs.coerceIn(100L, inClip.durationMs)
+                windowStart = inClip.timelineStartMs
             }
-            .maxByOrNull { it.timelineStartMs }
 
-        ActiveTransitionState(
-            spec = spec,
-            progress = progress,
-            applyToLayersBelow = inClip.applyTransitionToLayersBelow,
-            incomingClipId = inClip.id,
-            incomingTrackZ = trackZMap[inClip.trackId] ?: 0,
-            outgoingClip = outgoing,
-            outgoingTransform = outgoing?.let { getAnimatedTransform(it, playheadMs) }
-        )
-    }
+            val windowEnd = windowStart + effectiveDur
+            if (playheadMs < windowStart || playheadMs >= windowEnd) return@mapNotNull null
+
+            val spec = TransitionRegistry.findById(inClip.transitionId) ?: return@mapNotNull null
+            val progress = ((playheadMs - windowStart) / effectiveDur.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+            ActiveTransitionState(
+                spec = spec,
+                progress = progress,
+                applyToLayersBelow = inClip.applyTransitionToLayersBelow,
+                incomingClip = inClip,
+                incomingTransform = getAnimatedTransform(inClip, playheadMs),
+                incomingTrackZ = trackZMap[inClip.trackId] ?: 0,
+                incomingIsPrimaryVideo = (inClip.id == activeVideoClip?.id),
+                outgoingClip = outgoing,
+                outgoingTransform = outgoing?.let { getAnimatedTransform(it, playheadMs) },
+                outgoingIsPrimaryVideo = (outgoing != null && outgoing.id == activeVideoClip?.id)
+            )
+        }
+        .maxByOrNull { it.incomingTrackZ }
 
     val shouldSnapshotPrimaryVideo = activeVideoClip?.let { vid ->
         val vidEnd = vid.timelineStartMs + vid.durationMs
@@ -1286,7 +1303,7 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor + Transitions!)
+        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor + Midpoint Transitions!)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             visibleLayers = visibleLayers,
@@ -1443,6 +1460,17 @@ fun EditorStudioScreen() {
                 },
                 onTrimClipEnd = { clip, deltaMs ->
                     onTrimClipEnd(clip, deltaMs)
+                },
+                onOpenTransition = { clipId ->
+                    isCameraMode = false
+                    showCameraTray = false
+                    showTransformTray = false
+                    selectedClipId = clipId
+                    project.clips.find { it.id == clipId }?.let { c ->
+                        selectedTrackId = c.trackId
+                        AppLogger.log("TRANSITION", "Opened junction transition for '${c.title}'")
+                    }
+                    showTransitionTray = true
                 },
                 modifier = Modifier
                     .fillMaxWidth()
