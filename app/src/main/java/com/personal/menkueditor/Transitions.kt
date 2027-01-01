@@ -52,21 +52,21 @@ object TransitionRegistry {
             glslBody = """
                 vec2 mirrorUv(vec2 u) {
                     vec2 t = fract(u * 0.5) * 2.0;
-                    return 1.0 - abs(t - 1.0);
+                    return clamp(1.0 - abs(t - 1.0), 0.006, 0.994);
                 }
                 vec4 transition(vec2 uv, float p) {
                     bool firstHalf = p < 0.5;
                     float k = firstHalf ? (p * 2.0) : ((p - 0.5) * 2.0);
                     float e = firstHalf ? (k * k) : (1.0 - (1.0 - k) * (1.0 - k));
 
-                    float maxAngle = 0.60;
+                    float maxAngle = 0.38;
                     float angle = firstHalf ? (e * maxAngle) : ((e - 1.0) * maxAngle);
                     float ca = cos(angle);
                     float sa = sin(angle);
 
                     float camZ = 2.6;
                     float pushPulse = firstHalf ? e : (1.0 - e);
-                    float pushZ = 0.40 * pushPulse;
+                    float pushZ = 0.20 * pushPulse;
                     vec2 ndc = (uv - 0.5) * 2.0;
 
                     float num = (pushZ - camZ) * ca;
