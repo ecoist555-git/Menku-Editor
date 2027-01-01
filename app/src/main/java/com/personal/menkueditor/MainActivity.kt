@@ -180,6 +180,7 @@ fun EditorStudioScreen() {
     var pendingTrackSwap by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showLogsDialog by remember { mutableStateOf(false) }
     var showTransformTray by remember { mutableStateOf(false) }
+    var showTransitionTray by remember { mutableStateOf(false) }
     var isCameraMode by remember { mutableStateOf(false) }
     var showCameraTray by remember { mutableStateOf(false) }
     var isSnappingEnabled by remember { mutableStateOf(true) }
@@ -231,7 +232,10 @@ fun EditorStudioScreen() {
         project = deepCopyProject(previous.project)
         selectedClipId = previous.selectedClipId
         selectedTrackId = previous.selectedTrackId
-        if (selectedClipId == null) showTransformTray = false
+        if (selectedClipId == null) {
+            showTransformTray = false
+            showTransitionTray = false
+        }
         AppLogger.log("HISTORY", "Undo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
     }
 
@@ -251,7 +255,10 @@ fun EditorStudioScreen() {
         project = deepCopyProject(next.project)
         selectedClipId = next.selectedClipId
         selectedTrackId = next.selectedTrackId
-        if (selectedClipId == null) showTransformTray = false
+        if (selectedClipId == null) {
+            showTransformTray = false
+            showTransitionTray = false
+        }
         AppLogger.log("HISTORY", "Redo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
     }
 
@@ -473,6 +480,24 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips)
     }
 
+    fun onUpdateClipTransition(transitionId: String, durationMs: Long, applyToBelow: Boolean) {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val changedDiscrete = selected.transitionId != transitionId ||
+            selected.applyTransitionToLayersBelow != applyToBelow
+        pushUndoSnapshot(isContinuous = !changedDiscrete)
+
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == selected.id) {
+                clip.copy(
+                    transitionId = transitionId,
+                    transitionDurationMs = durationMs.coerceIn(100L, clip.durationMs.coerceAtLeast(100L)),
+                    applyTransitionToLayersBelow = applyToBelow
+                )
+            } else clip
+        }.toMutableList()
+        project = project.copy(clips = updatedClips)
+    }
+
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
         return project.clips.any {
@@ -483,28 +508,68 @@ fun EditorStudioScreen() {
 
     val trackZMap = project.tracks.associate { it.id to it.zIndex }
 
-    val activeVideoClip = project.clips
-        .filter {
-            it.mediaType == MediaType.VIDEO &&
-                it.sourceUri.isNotEmpty() &&
-                playheadMs >= it.timelineStartMs &&
-                playheadMs < (it.timelineStartMs + it.durationMs)
-        }
+    val visibleClipsAtPlayhead = project.clips.filter { clip ->
+        playheadMs >= clip.timelineStartMs &&
+            playheadMs < (clip.timelineStartMs + clip.durationMs)
+    }
+
+    val activeVideoClip = visibleClipsAtPlayhead
+        .filter { it.mediaType == MediaType.VIDEO && it.sourceUri.isNotEmpty() }
         .maxByOrNull { trackZMap[it.trackId] ?: 0 }
 
-    val visibleLayers = project.clips
-        .filter { clip ->
-            playheadMs >= clip.timelineStartMs &&
-                playheadMs < (clip.timelineStartMs + clip.durationMs)
-        }
+    val visibleLayers = visibleClipsAtPlayhead
         .sortedBy { trackZMap[it.trackId] ?: 0 }
         .map { clip ->
             RenderLayerData(
                 clip = clip,
                 transform = getAnimatedTransform(clip, playheadMs),
+                zIndex = trackZMap[clip.trackId] ?: 0,
                 isPrimaryVideo = (clip.id == activeVideoClip?.id)
             )
         }
+
+    val activeTransitionClip = visibleClipsAtPlayhead
+        .filter { clip ->
+            if (clip.transitionId == TransitionRegistry.NONE_ID) return@filter false
+            val effectiveDur = clip.transitionDurationMs.coerceIn(100L, clip.durationMs)
+            playheadMs < (clip.timelineStartMs + effectiveDur)
+        }
+        .maxByOrNull { trackZMap[it.trackId] ?: 0 }
+
+    val activeTransition = activeTransitionClip?.let { inClip ->
+        val spec = TransitionRegistry.findById(inClip.transitionId) ?: return@let null
+        val effectiveDur = inClip.transitionDurationMs.coerceIn(100L, inClip.durationMs).toFloat().coerceAtLeast(1f)
+        val progress = ((playheadMs - inClip.timelineStartMs) / effectiveDur).coerceIn(0f, 1f)
+        val outgoing = project.clips
+            .filter {
+                it.trackId == inClip.trackId &&
+                    it.id != inClip.id &&
+                    (it.timelineStartMs + it.durationMs) <= inClip.timelineStartMs &&
+                    kotlin.math.abs((it.timelineStartMs + it.durationMs) - inClip.timelineStartMs) <= 80L
+            }
+            .maxByOrNull { it.timelineStartMs }
+
+        ActiveTransitionState(
+            spec = spec,
+            progress = progress,
+            applyToLayersBelow = inClip.applyTransitionToLayersBelow,
+            incomingClipId = inClip.id,
+            incomingTrackZ = trackZMap[inClip.trackId] ?: 0,
+            outgoingClip = outgoing,
+            outgoingTransform = outgoing?.let { getAnimatedTransform(it, playheadMs) }
+        )
+    }
+
+    val shouldSnapshotPrimaryVideo = activeVideoClip?.let { vid ->
+        val vidEnd = vid.timelineStartMs + vid.durationMs
+        val nearEnd = playheadMs >= (vidEnd - 450L) && playheadMs < vidEnd
+        nearEnd && project.clips.any { nextClip ->
+            nextClip.trackId == vid.trackId &&
+                nextClip.id != vid.id &&
+                nextClip.transitionId != TransitionRegistry.NONE_ID &&
+                kotlin.math.abs(nextClip.timelineStartMs - vidEnd) <= 80L
+        }
+    } ?: false
 
     // Playback Engine
     LaunchedEffect(isPlaying) {
@@ -628,7 +693,9 @@ fun EditorStudioScreen() {
                             sourceStartMs = c.sourceStartMs + firstDuration,
                             transform = c.transform.copy(),
                             keyframes = part2Kfs,
-                            dropShadow = c.dropShadow.copy()
+                            dropShadow = c.dropShadow.copy(),
+                            transitionId = TransitionRegistry.NONE_ID,
+                            applyTransitionToLayersBelow = false
                         )
                     )
                 } else {
@@ -643,6 +710,8 @@ fun EditorStudioScreen() {
         selectedClipId = newClip.id
         isCameraMode = false
         showCameraTray = false
+        showTransformTray = false
+        showTransitionTray = false
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
@@ -828,6 +897,7 @@ fun EditorStudioScreen() {
         if (selectedClipId != null && updatedClips.none { it.id == selectedClipId }) {
             selectedClipId = null
             showTransformTray = false
+            showTransitionTray = false
         }
         if (selectedTrackId == track.id) {
             selectedTrackId = updatedTracks.firstOrNull()?.id ?: ""
@@ -841,6 +911,8 @@ fun EditorStudioScreen() {
         val clip = project.clips.find { it.id == selectedClipId }
         val updatedClips = project.clips.filter { it.id != selectedClipId }.toMutableList()
         selectedClipId = null
+        showTransformTray = false
+        showTransitionTray = false
         project = project.copy(clips = updatedClips)
         AppLogger.log("CLIP", "Deleted clip: '${clip?.title}'")
     }
@@ -876,7 +948,9 @@ fun EditorStudioScreen() {
                 sourceStartMs = selected.sourceStartMs + firstDuration,
                 transform = selected.transform.copy(),
                 keyframes = part2Kfs,
-                dropShadow = selected.dropShadow.copy()
+                dropShadow = selected.dropShadow.copy(),
+                transitionId = TransitionRegistry.NONE_ID,
+                applyTransitionToLayersBelow = false
             )
 
             val updatedClips = project.clips.map {
@@ -1212,10 +1286,12 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor!)
+        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor + Transitions!)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             visibleLayers = visibleLayers,
+            activeTransition = activeTransition,
+            shouldSnapshotPrimaryVideo = shouldSnapshotPrimaryVideo,
             selectedClip = animatedSelectedClip,
             camera = animatedCamera,
             isCameraMode = isCameraMode,
@@ -1261,7 +1337,7 @@ fun EditorStudioScreen() {
             }
         )
 
-        // 3. Middle Area: Docked Camera/Transform Tray (with Focused Clip Track) or TimelineView
+        // 3. Middle Area: Docked Camera / Transform / Transition Tray or TimelineView
         if (isCameraMode && showCameraTray) {
             TransformTray(
                 selectedClip = null,
@@ -1312,6 +1388,17 @@ fun EditorStudioScreen() {
                     .fillMaxWidth()
                     .weight(0.58f)
             )
+        } else if (showTransitionTray && selectedClip != null) {
+            TransitionTray(
+                selectedClip = selectedClip,
+                onSelectTransition = { tid, dur, below ->
+                    onUpdateClipTransition(tid, dur, below)
+                },
+                onClose = { showTransitionTray = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.58f)
+            )
         } else {
             TimelineView(
                 project = project,
@@ -1336,6 +1423,9 @@ fun EditorStudioScreen() {
                         showCameraTray = false
                         selectedTrackId = clip.trackId
                         AppLogger.log("SELECTION", "Selected clip: '${clip.title}' on ${clip.trackId}")
+                    } else {
+                        showTransformTray = false
+                        showTransitionTray = false
                     }
                 },
                 onSelectTrack = { trackId ->
@@ -1369,6 +1459,7 @@ fun EditorStudioScreen() {
             onDeselect = {
                 selectedClipId = null
                 showTransformTray = false
+                showTransitionTray = false
             },
             onPickVideo = { videoPickerLauncher.launch("video/*") },
             onPickImage = { imagePickerLauncher.launch("image/*") },
@@ -1376,6 +1467,7 @@ fun EditorStudioScreen() {
             onEnterCamera = {
                 selectedClipId = null
                 showTransformTray = false
+                showTransitionTray = false
                 isCameraMode = true
                 showCameraTray = true
                 AppLogger.log("CAMERA", "Entered 2D Virtual Camera mode")
@@ -1395,7 +1487,14 @@ fun EditorStudioScreen() {
                 AppLogger.log("CAMERA", "Reset 2D Virtual Camera & cleared camera keyframes")
             },
             onSplit = { splitSelectedClip() },
-            onTransform = { showTransformTray = !showTransformTray },
+            onTransform = {
+                showTransitionTray = false
+                showTransformTray = !showTransformTray
+            },
+            onTransition = {
+                showTransformTray = false
+                showTransitionTray = !showTransitionTray
+            },
             onReplace = {
                 val selected = project.clips.find { it.id == selectedClipId }
                 if (selected?.mediaType == MediaType.VIDEO) {
@@ -1409,7 +1508,6 @@ fun EditorStudioScreen() {
             onDuplicate = { duplicateSelectedClip() },
             onDeleteClip = {
                 deleteSelectedClip()
-                showTransformTray = false
             },
             onViewLogs = { showLogsDialog = true }
         )
