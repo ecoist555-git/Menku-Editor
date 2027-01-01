@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -47,6 +48,8 @@ fun TimelineView(
     onSelectTrack: (String) -> Unit,
     onDeleteTrack: (Track) -> Unit,
     onClipMoved: (Clip, Long) -> Unit,
+    onTrimClipStart: (Clip, Long) -> Unit = { _, _ -> },
+    onTrimClipEnd: (Clip, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     // Zoom control state: allows shrinking down to 10% (0.1f) for long 20-min timelines!
@@ -258,7 +261,9 @@ fun TimelineView(
                                     pxPerMs = pxPerMs,
                                     selectedClipId = selectedClipId,
                                     onSelectClip = onSelectClip,
-                                    onClipMoved = onClipMoved
+                                    onClipMoved = onClipMoved,
+                                    onTrimClipStart = onTrimClipStart,
+                                    onTrimClipEnd = onTrimClipEnd
                                 )
                             }
                         } else {
@@ -423,9 +428,16 @@ fun TrackLane(
     pxPerMs: Float,
     selectedClipId: String?,
     onSelectClip: (String?) -> Unit,
-    onClipMoved: (Clip, Long) -> Unit
+    onClipMoved: (Clip, Long) -> Unit,
+    onTrimClipStart: (Clip, Long) -> Unit,
+    onTrimClipEnd: (Clip, Long) -> Unit
 ) {
     val density = LocalDensity.current
+    val currentPxPerMs by rememberUpdatedState(pxPerMs)
+    val currentOnSelectClip by rememberUpdatedState(onSelectClip)
+    val currentOnClipMoved by rememberUpdatedState(onClipMoved)
+    val currentOnTrimStart by rememberUpdatedState(onTrimClipStart)
+    val currentOnTrimEnd by rememberUpdatedState(onTrimClipEnd)
 
     Box(
         modifier = Modifier
@@ -435,13 +447,15 @@ fun TrackLane(
             .background(Color(0xFF121212))
             .clickable {
                 // Clicking an empty part of a track deselects any active clip!
-                onSelectClip(null)
+                currentOnSelectClip(null)
             }
     ) {
         clips.forEach { clip ->
-            val startOffsetDp = with(density) { (clip.timelineStartMs * pxPerMs).toDp() }
-            val clipWidthDp = with(density) { ((clip.durationMs * pxPerMs)).toDp().coerceAtLeast(30.dp) }
+            val currentClip by rememberUpdatedState(clip)
             val isSelected = clip.id == selectedClipId
+            val startOffsetDp = with(density) { (clip.timelineStartMs * pxPerMs).toDp() }
+            val minWidthDp = if (isSelected) 44.dp else 30.dp
+            val clipWidthDp = with(density) { ((clip.durationMs * pxPerMs)).toDp().coerceAtLeast(minWidthDp) }
 
             val clipColor = when (clip.mediaType) {
                 MediaType.VIDEO -> Color(0xFF1E88E5)
@@ -464,22 +478,31 @@ fun TrackLane(
                     )
                     .pointerInput(clip.id) {
                         detectTapGestures {
-                            onSelectClip(if (isSelected) null else clip.id)
+                            currentOnSelectClip(if (isSelected) null else currentClip.id)
                         }
                     }
                     .pointerInput(clip.id) {
+                        var accumPx = 0f
                         detectDragGesturesAfterLongPress(
-                            onDragStart = { onSelectClip(clip.id) },
+                            onDragStart = {
+                                accumPx = 0f
+                                currentOnSelectClip(currentClip.id)
+                            },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                val deltaMs = (dragAmount.x / pxPerMs).toLong()
+                                accumPx += dragAmount.x
+                                val deltaMs = (accumPx / currentPxPerMs).toLong()
                                 if (deltaMs != 0L) {
-                                    onClipMoved(clip, deltaMs)
+                                    accumPx -= deltaMs * currentPxPerMs
+                                    currentOnClipMoved(currentClip, deltaMs)
                                 }
                             }
                         )
                     }
             ) {
+                val textStartPad = if (isSelected) 16.dp else 6.dp
+                val textEndPad = if (isSelected) 16.dp else 6.dp
+
                 Text(
                     text = clip.title,
                     color = Color.White,
@@ -489,7 +512,7 @@ fun TrackLane(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 6.dp, end = 6.dp, top = 5.dp)
+                        .padding(start = textStartPad, end = textEndPad, top = 5.dp)
                 )
 
                 // Keyframe Visual Diamonds rendered at exact clip timestamps
@@ -513,6 +536,93 @@ fun TrackLane(
                                 )
                         )
                     }
+
+                // LEFT & RIGHT TRIM HANDLES (Visible on selected clip)
+                if (isSelected) {
+                    // Left Trim Handle
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(16.dp)
+                            .fillMaxHeight()
+                            .pointerInput(clip.id) {
+                                var trimAccumPx = 0f
+                                detectDragGestures(
+                                    onDragStart = { trimAccumPx = 0f },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        trimAccumPx += dragAmount.x
+                                        val deltaMs = (trimAccumPx / currentPxPerMs).toLong()
+                                        if (deltaMs != 0L) {
+                                            trimAccumPx -= deltaMs * currentPxPerMs
+                                            currentOnTrimStart(currentClip, deltaMs)
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(11.dp)
+                                .fillMaxHeight()
+                                .background(
+                                    Color.White,
+                                    RoundedCornerShape(topStart = 5.dp, bottomStart = 5.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .height(16.dp)
+                                    .background(Color(0xFF141414), RoundedCornerShape(1.dp))
+                            )
+                        }
+                    }
+
+                    // Right Trim Handle
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(16.dp)
+                            .fillMaxHeight()
+                            .pointerInput(clip.id) {
+                                var trimAccumPx = 0f
+                                detectDragGestures(
+                                    onDragStart = { trimAccumPx = 0f },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        trimAccumPx += dragAmount.x
+                                        val deltaMs = (trimAccumPx / currentPxPerMs).toLong()
+                                        if (deltaMs != 0L) {
+                                            trimAccumPx -= deltaMs * currentPxPerMs
+                                            currentOnTrimEnd(currentClip, deltaMs)
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(11.dp)
+                                .fillMaxHeight()
+                                .background(
+                                    Color.White,
+                                    RoundedCornerShape(topEnd = 5.dp, bottomEnd = 5.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .height(16.dp)
+                                    .background(Color(0xFF141414), RoundedCornerShape(1.dp))
+                            )
+                        }
+                    }
+                }
             }
         }
     }
