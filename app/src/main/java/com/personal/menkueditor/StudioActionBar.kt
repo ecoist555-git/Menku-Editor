@@ -32,6 +32,7 @@ fun StudioActionBar(
     onResetCamera: () -> Unit = {},
     onSplit: () -> Unit,
     onTransform: () -> Unit,
+    onTransition: () -> Unit = {},
     onReplace: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -73,6 +74,7 @@ fun StudioActionBar(
             // CLIP EDIT MODE (PowerDirector style)
             ToolButton(icon = Icons.AutoMirrored.Filled.ArrowBack, label = "Back", tint = Color.LightGray, onClick = onDeselect)
             ToolButton(icon = Icons.Default.CropRotate, label = "Transform", tint = Color(0xFF03DAC5), onClick = onTransform)
+            ToolButton(icon = Icons.Default.AutoAwesome, label = "Transition", tint = Color(0xFFCE93D8), onClick = onTransition)
             ToolButton(icon = Icons.Default.ContentCut, label = "Split", tint = if (canSplit) Color(0xFFFFD54F) else Color.DarkGray, enabled = canSplit, onClick = onSplit)
             ToolButton(icon = Icons.Default.Sync, label = "Replace", tint = Color(0xFF00E676), onClick = onReplace)
             ToolButton(icon = Icons.Default.ArrowUpward, label = "Move Up", tint = Color(0xFF80D8FF), onClick = onMoveUp)
