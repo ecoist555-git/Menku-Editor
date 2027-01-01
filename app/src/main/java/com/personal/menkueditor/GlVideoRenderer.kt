@@ -323,12 +323,18 @@ class GlVideoRenderer(
 
         if (trans.applyToLayersBelow) {
             // COMPOUND TRANSITION: Flatten underlying layers + outgoing/incoming into FBO A & FBO B
+            val incomingStartMs = incomingLayer?.clip?.timelineStartMs ?: 0L
+            val hasPriorBelow = belowLayers.any { it.clip.timelineStartMs < incomingStartMs }
+            val drawBelowInFboA = trans.outgoingClip != null || hasPriorBelow
+
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
             GLES20.glViewport(0, 0, fboA.width, fboA.height)
             GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            for (layer in belowLayers) drawLayer(layer, s)
+            if (drawBelowInFboA) {
+                for (layer in belowLayers) drawLayer(layer, s)
+            }
             drawOutgoingClip(trans, s)
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboB.fboId)
