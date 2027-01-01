@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun TimelineView(
@@ -64,6 +66,8 @@ fun TimelineView(
     var isLayerPanelVisible by remember { mutableStateOf(true) }
     var isVisualDeckExpanded by remember { mutableStateOf(true) }
     var isAudioDeckExpanded by remember { mutableStateOf(true) }
+    var isSnapEnabled by remember { mutableStateOf(true) }
+    var activeSnapLineMs by remember { mutableStateOf<Long?>(null) }
 
     val horizontalScrollState = rememberScrollState()
     val verticalScrollState = rememberScrollState()
@@ -79,7 +83,7 @@ fun TimelineView(
             .fillMaxWidth()
             .background(Color(0xFF141414))
     ) {
-        // --- Transport Header: Timecode + Zoom Controls ---
+        // --- Transport Header: Timecode + Snap Toggle + Zoom Controls ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -98,8 +102,41 @@ fun TimelineView(
                 fontWeight = FontWeight.Bold
             )
 
-            // Zoom In / Out Buttons (now zooms down to 10%!)
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Timeline Magnetic Snap Toggle Pill
+                Row(
+                    modifier = Modifier
+                        .background(
+                            color = if (isSnapEnabled) Color(0xFF163230) else Color(0xFF202020),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .border(
+                            width = 0.5.dp,
+                            color = if (isSnapEnabled) Color(0xFF03DAC5) else Color(0xFF363636),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { isSnapEnabled = !isSnapEnabled }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CenterFocusStrong,
+                        contentDescription = "Toggle Timeline Snapping",
+                        tint = if (isSnapEnabled) Color(0xFF03DAC5) else Color.Gray,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "Snap",
+                        color = if (isSnapEnabled) Color(0xFF03DAC5) else Color.Gray,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // Zoom In / Out Buttons (now zooms down to 10%!)
                 IconButton(
                     onClick = { zoomFactor = (zoomFactor - 0.2f).coerceAtLeast(0.1f) },
                     modifier = Modifier.size(24.dp)
@@ -239,77 +276,99 @@ fun TimelineView(
                 ) {
                     Spacer(modifier = Modifier.width(halfViewportWidth))
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .width(totalTimelineWidthDp)
                             .fillMaxHeight()
-                            .verticalScroll(verticalScrollState)
                     ) {
-                        TimeRuler(
-                            durationMs = project.durationMs,
-                            pixelsPerSecondDp = pixelsPerSecondDp
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(verticalScrollState)
+                        ) {
+                            TimeRuler(
+                                durationMs = project.durationMs,
+                                pixelsPerSecondDp = pixelsPerSecondDp
+                            )
 
-                        Spacer(modifier = Modifier.height(24.dp))
+                            Spacer(modifier = Modifier.height(24.dp))
 
-                        if (isVisualDeckExpanded) {
-                            project.tracks.forEach { track ->
-                                val trackClips = project.clips.filter { it.trackId == track.id }
-                                TrackLane(
-                                    track = track,
-                                    clips = trackClips,
-                                    pxPerMs = pxPerMs,
-                                    selectedClipId = selectedClipId,
-                                    onSelectClip = onSelectClip,
-                                    onClipMoved = onClipMoved,
-                                    onTrimClipStart = onTrimClipStart,
-                                    onTrimClipEnd = onTrimClipEnd
-                                )
+                            if (isVisualDeckExpanded) {
+                                project.tracks.forEach { track ->
+                                    val trackClips = project.clips.filter { it.trackId == track.id }
+                                    TrackLane(
+                                        track = track,
+                                        clips = trackClips,
+                                        allClips = project.clips,
+                                        currentPlayheadMs = currentPlayheadMs,
+                                        pxPerMs = pxPerMs,
+                                        isSnapEnabled = isSnapEnabled,
+                                        selectedClipId = selectedClipId,
+                                        onSelectClip = onSelectClip,
+                                        onClipMoved = onClipMoved,
+                                        onTrimClipStart = onTrimClipStart,
+                                        onTrimClipEnd = onTrimClipEnd,
+                                        onActiveSnapLine = { activeSnapLineMs = it }
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(30.dp)
+                                        .background(Color(0xFF202020))
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text("Visual Deck Collapsed", color = Color.Gray, fontSize = 9.sp)
+                                }
                             }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(30.dp)
-                                    .background(Color(0xFF202020))
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text("Visual Deck Collapsed", color = Color.Gray, fontSize = 9.sp)
+
+                            Spacer(modifier = Modifier.height(24.dp))
+
+                            if (isAudioDeckExpanded) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(45.dp)
+                                        .border(0.5.dp, Color(0xFF242424))
+                                        .background(Color(0xFF16101A))
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text("Audio Lane (Music & Sound Effects)", color = Color.DarkGray, fontSize = 10.sp)
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(30.dp)
+                                        .background(Color(0xFF16101A))
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text("Audio Deck Collapsed", color = Color.Gray, fontSize = 9.sp)
+                                }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(24.dp))
-
-                        if (isAudioDeckExpanded) {
+                        // Subtle Snap Guide Line across tracks when snapped
+                        if (activeSnapLineMs != null) {
+                            val snapLineOffsetDp = with(density) { (activeSnapLineMs!! * pxPerMs).toDp() }
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(45.dp)
-                                    .border(0.5.dp, Color(0xFF242424))
-                                    .background(Color(0xFF16101A))
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text("Audio Lane (Music & Sound Effects)", color = Color.DarkGray, fontSize = 10.sp)
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(30.dp)
-                                    .background(Color(0xFF16101A))
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text("Audio Deck Collapsed", color = Color.Gray, fontSize = 9.sp)
-                            }
+                                    .offset(x = snapLineOffsetDp)
+                                    .width(1.5.dp)
+                                    .fillMaxHeight()
+                                    .background(Color(0xFFFFD54F).copy(alpha = 0.85f))
+                            )
                         }
                     }
 
                     Spacer(modifier = Modifier.width(halfViewportWidth))
                 }
 
+                // Fixed Center Cyan Playhead Needle
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -421,23 +480,64 @@ fun TimeRuler(
     }
 }
 
+private fun findNearestSnapTarget(
+    rawMs: Long,
+    clipId: String,
+    allClips: List<Clip>,
+    playheadMs: Long,
+    snapWindowMs: Long,
+    includeZero: Boolean = true
+): Long? {
+    var bestTarget: Long? = null
+    var bestDist = Long.MAX_VALUE
+
+    fun checkCandidate(candidate: Long) {
+        val dist = abs(rawMs - candidate)
+        if (dist <= snapWindowMs && dist < bestDist) {
+            bestDist = dist
+            bestTarget = candidate
+        }
+    }
+
+    if (includeZero) checkCandidate(0L)
+    checkCandidate(playheadMs)
+    // Only snap to the beginning of other clips (never their end)
+    allClips.forEach { other ->
+        if (other.id != clipId) {
+            checkCandidate(other.timelineStartMs)
+        }
+    }
+    return bestTarget
+}
+
 @Composable
 fun TrackLane(
     track: Track,
     clips: List<Clip>,
+    allClips: List<Clip>,
+    currentPlayheadMs: Long,
     pxPerMs: Float,
+    isSnapEnabled: Boolean,
     selectedClipId: String?,
     onSelectClip: (String?) -> Unit,
     onClipMoved: (Clip, Long) -> Unit,
     onTrimClipStart: (Clip, Long) -> Unit,
-    onTrimClipEnd: (Clip, Long) -> Unit
+    onTrimClipEnd: (Clip, Long) -> Unit,
+    onActiveSnapLine: (Long?) -> Unit
 ) {
     val density = LocalDensity.current
+    val snapThresholdPx = with(density) { 7.dp.toPx() }
+
     val currentPxPerMs by rememberUpdatedState(pxPerMs)
+    val currentAllClips by rememberUpdatedState(allClips)
+    val currentTrackClips by rememberUpdatedState(clips)
+    val currentPlayhead by rememberUpdatedState(currentPlayheadMs)
+    val currentSnapEnabled by rememberUpdatedState(isSnapEnabled)
     val currentOnSelectClip by rememberUpdatedState(onSelectClip)
     val currentOnClipMoved by rememberUpdatedState(onClipMoved)
     val currentOnTrimStart by rememberUpdatedState(onTrimClipStart)
     val currentOnTrimEnd by rememberUpdatedState(onTrimClipEnd)
+    val currentOnSnapLine by rememberUpdatedState(onActiveSnapLine)
 
     Box(
         modifier = Modifier
@@ -483,9 +583,12 @@ fun TrackLane(
                     }
                     .pointerInput(clip.id) {
                         var accumPx = 0f
+                        var rawStartMs = 0L
+
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 accumPx = 0f
+                                rawStartMs = currentClip.timelineStartMs
                                 currentOnSelectClip(currentClip.id)
                             },
                             onDrag = { change, dragAmount ->
@@ -494,9 +597,43 @@ fun TrackLane(
                                 val deltaMs = (accumPx / currentPxPerMs).toLong()
                                 if (deltaMs != 0L) {
                                     accumPx -= deltaMs * currentPxPerMs
-                                    currentOnClipMoved(currentClip, deltaMs)
+                                    val c = currentClip
+                                    val leftEnd = currentTrackClips
+                                        .filter { it.id != c.id && (it.timelineStartMs + it.durationMs) <= c.timelineStartMs }
+                                        .maxOfOrNull { it.timelineStartMs + it.durationMs } ?: 0L
+                                    val rightStart = currentTrackClips
+                                        .filter { it.id != c.id && it.timelineStartMs >= (c.timelineStartMs + c.durationMs) }
+                                        .minOfOrNull { it.timelineStartMs } ?: Long.MAX_VALUE
+                                    val maxStart = if (rightStart == Long.MAX_VALUE) {
+                                        Long.MAX_VALUE
+                                    } else {
+                                        (rightStart - c.durationMs).coerceAtLeast(leftEnd)
+                                    }
+
+                                    rawStartMs = (rawStartMs + deltaMs).coerceIn(leftEnd, maxStart)
+
+                                    val snapWindowMs = (snapThresholdPx / currentPxPerMs).toLong().coerceIn(25L, 500L)
+                                    val snapped = if (currentSnapEnabled) {
+                                        findNearestSnapTarget(
+                                            rawMs = rawStartMs,
+                                            clipId = c.id,
+                                            allClips = currentAllClips,
+                                            playheadMs = currentPlayhead,
+                                            snapWindowMs = snapWindowMs,
+                                            includeZero = true
+                                        )?.coerceIn(leftEnd, maxStart)
+                                    } else null
+
+                                    currentOnSnapLine(snapped)
+                                    val targetStart = snapped ?: rawStartMs
+                                    val stepDelta = targetStart - c.timelineStartMs
+                                    if (stepDelta != 0L) {
+                                        currentOnClipMoved(c, stepDelta)
+                                    }
                                 }
-                            }
+                            },
+                            onDragEnd = { currentOnSnapLine(null) },
+                            onDragCancel = { currentOnSnapLine(null) }
                         )
                     }
             ) {
@@ -547,17 +684,54 @@ fun TrackLane(
                             .fillMaxHeight()
                             .pointerInput(clip.id) {
                                 var trimAccumPx = 0f
+                                var rawTrimStartMs = 0L
+
                                 detectDragGestures(
-                                    onDragStart = { trimAccumPx = 0f },
+                                    onDragStart = {
+                                        trimAccumPx = 0f
+                                        rawTrimStartMs = currentClip.timelineStartMs
+                                    },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         trimAccumPx += dragAmount.x
                                         val deltaMs = (trimAccumPx / currentPxPerMs).toLong()
                                         if (deltaMs != 0L) {
                                             trimAccumPx -= deltaMs * currentPxPerMs
-                                            currentOnTrimStart(currentClip, deltaMs)
+                                            val c = currentClip
+                                            val leftEnd = currentTrackClips
+                                                .filter { it.id != c.id && it.timelineStartMs < c.timelineStartMs }
+                                                .maxOfOrNull { minOf(it.timelineStartMs + it.durationMs, c.timelineStartMs) } ?: 0L
+                                            val minStart = if (c.mediaType == MediaType.VIDEO && c.sourceUri.isNotEmpty()) {
+                                                maxOf(leftEnd, c.timelineStartMs - c.sourceStartMs)
+                                            } else {
+                                                leftEnd
+                                            }
+                                            val maxStart = (c.timelineStartMs + c.durationMs - 200L).coerceAtLeast(minStart)
+
+                                            rawTrimStartMs = (rawTrimStartMs + deltaMs).coerceIn(minStart, maxStart)
+
+                                            val snapWindowMs = (snapThresholdPx / currentPxPerMs).toLong().coerceIn(25L, 500L)
+                                            val snapped = if (currentSnapEnabled) {
+                                                findNearestSnapTarget(
+                                                    rawMs = rawTrimStartMs,
+                                                    clipId = c.id,
+                                                    allClips = currentAllClips,
+                                                    playheadMs = currentPlayhead,
+                                                    snapWindowMs = snapWindowMs,
+                                                    includeZero = true
+                                                )?.coerceIn(minStart, maxStart)
+                                            } else null
+
+                                            currentOnSnapLine(snapped)
+                                            val targetStart = snapped ?: rawTrimStartMs
+                                            val stepDelta = targetStart - c.timelineStartMs
+                                            if (stepDelta != 0L) {
+                                                currentOnTrimStart(c, stepDelta)
+                                            }
                                         }
-                                    }
+                                    },
+                                    onDragEnd = { currentOnSnapLine(null) },
+                                    onDragCancel = { currentOnSnapLine(null) }
                                 )
                             },
                         contentAlignment = Alignment.CenterStart
@@ -589,17 +763,55 @@ fun TrackLane(
                             .fillMaxHeight()
                             .pointerInput(clip.id) {
                                 var trimAccumPx = 0f
+                                var rawTrimEndMs = 0L
+
                                 detectDragGestures(
-                                    onDragStart = { trimAccumPx = 0f },
+                                    onDragStart = {
+                                        trimAccumPx = 0f
+                                        rawTrimEndMs = currentClip.timelineStartMs + currentClip.durationMs
+                                    },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         trimAccumPx += dragAmount.x
                                         val deltaMs = (trimAccumPx / currentPxPerMs).toLong()
                                         if (deltaMs != 0L) {
                                             trimAccumPx -= deltaMs * currentPxPerMs
-                                            currentOnTrimEnd(currentClip, deltaMs)
+                                            val c = currentClip
+                                            val minEnd = c.timelineStartMs + 200L
+                                            val rightStart = currentTrackClips
+                                                .filter { it.id != c.id && it.timelineStartMs >= (c.timelineStartMs + c.durationMs) }
+                                                .minOfOrNull { it.timelineStartMs } ?: Long.MAX_VALUE
+                                            var maxEnd = rightStart
+                                            if (c.mediaType == MediaType.VIDEO && c.sourceUri.isNotEmpty() && c.sourceDurationMs != Long.MAX_VALUE) {
+                                                val sourceLimit = c.timelineStartMs + (c.sourceDurationMs - c.sourceStartMs).coerceAtLeast(200L)
+                                                maxEnd = minOf(maxEnd, sourceLimit)
+                                            }
+                                            maxEnd = maxEnd.coerceAtLeast(minEnd)
+
+                                            rawTrimEndMs = (rawTrimEndMs + deltaMs).coerceIn(minEnd, maxEnd)
+
+                                            val snapWindowMs = (snapThresholdPx / currentPxPerMs).toLong().coerceIn(25L, 500L)
+                                            val snapped = if (currentSnapEnabled) {
+                                                findNearestSnapTarget(
+                                                    rawMs = rawTrimEndMs,
+                                                    clipId = c.id,
+                                                    allClips = currentAllClips,
+                                                    playheadMs = currentPlayhead,
+                                                    snapWindowMs = snapWindowMs,
+                                                    includeZero = false
+                                                )?.coerceIn(minEnd, maxEnd)
+                                            } else null
+
+                                            currentOnSnapLine(snapped)
+                                            val targetEnd = snapped ?: rawTrimEndMs
+                                            val stepDelta = targetEnd - (c.timelineStartMs + c.durationMs)
+                                            if (stepDelta != 0L) {
+                                                currentOnTrimEnd(c, stepDelta)
+                                            }
                                         }
-                                    }
+                                    },
+                                    onDragEnd = { currentOnSnapLine(null) },
+                                    onDragCancel = { currentOnSnapLine(null) }
                                 )
                             },
                         contentAlignment = Alignment.CenterEnd
