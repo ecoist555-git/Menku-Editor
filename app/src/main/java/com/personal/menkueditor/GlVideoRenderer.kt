@@ -37,10 +37,13 @@ data class ActiveTransitionState(
     val spec: TransitionSpec,
     val progress: Float,
     val applyToLayersBelow: Boolean,
-    val incomingClipId: String,
+    val incomingClip: Clip?,
+    val incomingTransform: ClipTransform?,
     val incomingTrackZ: Int,
+    val incomingIsPrimaryVideo: Boolean,
     val outgoingClip: Clip?,
-    val outgoingTransform: ClipTransform?
+    val outgoingTransform: ClipTransform?,
+    val outgoingIsPrimaryVideo: Boolean
 )
 
 data class RenderSceneSnapshot(
@@ -193,6 +196,7 @@ class GlVideoRenderer(
             queueImageDecodeIfNeeded(layer.clip)
         }
         snapshot.activeTransition?.outgoingClip?.let { queueImageDecodeIfNeeded(it) }
+        snapshot.activeTransition?.incomingClip?.let { queueImageDecodeIfNeeded(it) }
     }
 
     private fun queueImageDecodeIfNeeded(clip: Clip) {
@@ -291,7 +295,7 @@ class GlVideoRenderer(
 
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        // Capture outgoing video frame right before a Video -> Video transition
+        // Capture outgoing video frame right before handing off to next clip
         if (s.shouldSnapshotPrimaryVideo && surfaceWidth > 0 && surfaceHeight > 0) {
             val primaryLayer = s.layers.find { it.isPrimaryVideo }
             if (primaryLayer != null && oesTextureId != 0) {
@@ -317,13 +321,15 @@ class GlVideoRenderer(
         fboA.ensureSize(surfaceWidth, surfaceHeight)
         fboB.ensureSize(surfaceWidth, surfaceHeight)
 
-        val belowLayers = s.layers.filter { it.zIndex < trans.incomingTrackZ }
-        val incomingLayer = s.layers.find { it.clip.id == trans.incomingClipId }
-        val aboveLayers = s.layers.filter { it.zIndex > trans.incomingTrackZ }
+        val outId = trans.outgoingClip?.id
+        val inId = trans.incomingClip?.id
+        val otherLayers = s.layers.filter { it.clip.id != outId && it.clip.id != inId }
+        val belowLayers = otherLayers.filter { it.zIndex < trans.incomingTrackZ }
+        val aboveLayers = otherLayers.filter { it.zIndex > trans.incomingTrackZ }
 
         if (trans.applyToLayersBelow) {
             // COMPOUND TRANSITION: Flatten underlying layers + outgoing/incoming into FBO A & FBO B
-            val incomingStartMs = incomingLayer?.clip?.timelineStartMs ?: 0L
+            val incomingStartMs = trans.incomingClip?.timelineStartMs ?: 0L
             val hasPriorBelow = belowLayers.any { it.clip.timelineStartMs < incomingStartMs }
             val drawBelowInFboA = trans.outgoingClip != null || hasPriorBelow
 
@@ -335,14 +341,14 @@ class GlVideoRenderer(
             if (drawBelowInFboA) {
                 for (layer in belowLayers) drawLayer(layer, s)
             }
-            drawOutgoingClip(trans, s)
+            drawTransitionSide(trans.outgoingClip, trans.outgoingTransform, trans.incomingTrackZ, trans.outgoingIsPrimaryVideo, s)
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboB.fboId)
             GLES20.glViewport(0, 0, fboB.width, fboB.height)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             for (layer in belowLayers) drawLayer(layer, s)
-            if (incomingLayer != null) drawLayer(incomingLayer, s)
+            drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
 
             // Composite Transition FBO A -> FBO B onto Screen
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -356,19 +362,19 @@ class GlVideoRenderer(
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             for (layer in aboveLayers) drawLayer(layer, s)
         } else {
-            // SINGLE-LAYER TRANSITION: Below layers stay untouched; only outgoing -> incoming blends
+            // SINGLE-LAYER TRANSITION: Below layers stay untouched; outgoing -> incoming blends
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
             GLES20.glViewport(0, 0, fboA.width, fboA.height)
             GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glClearColor(0f, 0f, 0f, 0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            drawOutgoingClip(trans, s)
+            drawTransitionSide(trans.outgoingClip, trans.outgoingTransform, trans.incomingTrackZ, trans.outgoingIsPrimaryVideo, s)
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboB.fboId)
             GLES20.glViewport(0, 0, fboB.width, fboB.height)
             GLES20.glClearColor(0f, 0f, 0f, 0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            if (incomingLayer != null) drawLayer(incomingLayer, s)
+            drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
 
             // Draw Screen: Below layers -> Transition Quad -> Above layers
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -415,12 +421,19 @@ class GlVideoRenderer(
         snapshotVideoHeight = vh
     }
 
-    private fun drawOutgoingClip(trans: ActiveTransitionState, s: RenderSceneSnapshot) {
-        val outClip = trans.outgoingClip ?: return
-        val outT = trans.outgoingTransform ?: outClip.transform
+    private fun drawTransitionSide(
+        clip: Clip?,
+        transform: ClipTransform?,
+        trackZ: Int,
+        isPrimaryVideo: Boolean,
+        s: RenderSceneSnapshot
+    ) {
+        if (clip == null) return
+        val t = transform ?: clip.transform
 
-        if (outClip.mediaType == MediaType.VIDEO && outClip.sourceUri.isNotEmpty()) {
-            if (snapshotVideoClipId == outClip.id && videoSnapshotFbo.texId != 0) {
+        if (clip.mediaType == MediaType.VIDEO && clip.sourceUri.isNotEmpty() && !isPrimaryVideo) {
+            // Draw captured outgoing video frame if available
+            if (snapshotVideoClipId == clip.id && videoSnapshotFbo.texId != 0) {
                 val aspect = if (snapshotVideoHeight > 0 && snapshotVideoWidth > 0) {
                     snapshotVideoWidth.toFloat() / snapshotVideoHeight.toFloat()
                 } else {
@@ -433,7 +446,7 @@ class GlVideoRenderer(
                     texId = videoSnapshotFbo.texId,
                     texCoords = texCoordsOes,
                     texMatrix = identityMatrix,
-                    transform = outT,
+                    transform = t,
                     quadW = qw,
                     quadH = qh
                 )
@@ -441,10 +454,10 @@ class GlVideoRenderer(
         } else {
             drawLayer(
                 RenderLayerData(
-                    clip = outClip,
-                    transform = outT,
-                    zIndex = trans.incomingTrackZ,
-                    isPrimaryVideo = false
+                    clip = clip,
+                    transform = t,
+                    zIndex = trackZ,
+                    isPrimaryVideo = isPrimaryVideo
                 ),
                 s
             )
