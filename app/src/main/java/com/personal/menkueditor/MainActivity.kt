@@ -641,7 +641,8 @@ fun EditorStudioScreen() {
                     mediaType = MediaType.VIDEO,
                     sourceUri = uri.toString(),
                     timelineStartMs = playheadMs,
-                    durationMs = insertDurationMs
+                    durationMs = insertDurationMs,
+                    sourceDurationMs = insertDurationMs
                 )
                 insertClipWithRipple(newClip)
                 AppLogger.log("IMPORT_VIDEO", "Added video ($insertDurationMs ms) at ${playheadMs}ms")
@@ -676,11 +677,29 @@ fun EditorStudioScreen() {
             val selected = project.clips.find { it.id == selectedClipId } ?: return@rememberLauncherForActivityResult
             pushUndoSnapshot()
 
+            var newSourceDuration = Long.MAX_VALUE
+            if (selected.mediaType == MediaType.VIDEO) {
+                try {
+                    val retriever = MediaMetadataRetriever()
+                    retriever.setDataSource(context, uri)
+                    val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    newSourceDuration = durationStr?.toLongOrNull() ?: Long.MAX_VALUE
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+
             val updated = project.clips.map {
                 if (it.id == selected.id) {
+                    val clampedDur = if (newSourceDuration != Long.MAX_VALUE) {
+                        it.durationMs.coerceAtMost(newSourceDuration)
+                    } else it.durationMs
                     it.copy(
                         sourceUri = uri.toString(),
-                        title = "Replaced (${it.mediaType})"
+                        title = "Replaced (${it.mediaType})",
+                        sourceStartMs = 0L,
+                        sourceDurationMs = newSourceDuration,
+                        durationMs = clampedDur
                     )
                 } else it
             }
@@ -871,6 +890,87 @@ fun EditorStudioScreen() {
         }.toMutableList()
 
         project = project.copy(clips = updatedClips, durationMs = newDuration)
+    }
+
+    fun onTrimClipStart(clip: Clip, deltaMs: Long) {
+        val target = project.clips.find { it.id == clip.id } ?: return
+        val minDurationMs = 200L
+
+        val prevClipEndMs = project.clips
+            .filter { it.trackId == target.trackId && it.id != target.id && it.timelineStartMs < target.timelineStartMs }
+            .maxOfOrNull { minOf(it.timelineStartMs + it.durationMs, target.timelineStartMs) } ?: 0L
+
+        var minAllowedDelta = prevClipEndMs - target.timelineStartMs
+        if (target.mediaType == MediaType.VIDEO && target.sourceUri.isNotEmpty()) {
+            minAllowedDelta = maxOf(minAllowedDelta, -target.sourceStartMs)
+        }
+        val maxAllowedDelta = target.durationMs - minDurationMs
+        if (minAllowedDelta > maxAllowedDelta) return
+
+        val clampedDelta = deltaMs.coerceIn(minAllowedDelta, maxAllowedDelta)
+        if (clampedDelta == 0L) return
+
+        pushUndoSnapshot(isContinuous = true)
+
+        val newStart = target.timelineStartMs + clampedDelta
+        val newDuration = target.durationMs - clampedDelta
+        val newSourceStart = if (target.mediaType == MediaType.VIDEO && target.sourceUri.isNotEmpty()) {
+            (target.sourceStartMs + clampedDelta).coerceAtLeast(0L)
+        } else {
+            target.sourceStartMs
+        }
+        val shiftedKeyframes = target.keyframes.map { kf ->
+            kf.copy(timeOffsetMs = kf.timeOffsetMs - clampedDelta)
+        }.toMutableList()
+
+        val updatedClips = project.clips.map {
+            if (it.id == target.id) {
+                it.copy(
+                    timelineStartMs = newStart,
+                    durationMs = newDuration,
+                    sourceStartMs = newSourceStart,
+                    keyframes = shiftedKeyframes
+                )
+            } else it
+        }.toMutableList()
+
+        project = project.copy(clips = updatedClips)
+    }
+
+    fun onTrimClipEnd(clip: Clip, deltaMs: Long) {
+        val target = project.clips.find { it.id == clip.id } ?: return
+        val minDurationMs = 200L
+
+        val nextClipStartMs = project.clips
+            .filter { it.trackId == target.trackId && it.id != target.id && it.timelineStartMs >= (target.timelineStartMs + target.durationMs) }
+            .minOfOrNull { it.timelineStartMs } ?: Long.MAX_VALUE
+
+        var maxAllowedDuration = if (nextClipStartMs == Long.MAX_VALUE) {
+            Long.MAX_VALUE
+        } else {
+            nextClipStartMs - target.timelineStartMs
+        }
+
+        if (target.mediaType == MediaType.VIDEO && target.sourceUri.isNotEmpty() && target.sourceDurationMs != Long.MAX_VALUE) {
+            val remainingSource = (target.sourceDurationMs - target.sourceStartMs).coerceAtLeast(minDurationMs)
+            maxAllowedDuration = minOf(maxAllowedDuration, remainingSource)
+        }
+
+        val newDuration = (target.durationMs + deltaMs).coerceIn(minDurationMs, maxAllowedDuration.coerceAtLeast(minDurationMs))
+        if (newDuration == target.durationMs) return
+
+        pushUndoSnapshot(isContinuous = true)
+
+        var newProjectDuration = project.durationMs
+        if (target.timelineStartMs + newDuration > newProjectDuration) {
+            newProjectDuration = target.timelineStartMs + newDuration + 2000L
+        }
+
+        val updatedClips = project.clips.map {
+            if (it.id == target.id) it.copy(durationMs = newDuration) else it
+        }.toMutableList()
+
+        project = project.copy(clips = updatedClips, durationMs = newProjectDuration)
     }
 
     // Live Clip Transform Modifier
@@ -1140,14 +1240,21 @@ fun EditorStudioScreen() {
             }
         )
 
-        // 3. Middle Area: Docked Camera/Transform Tray or TimelineView
+        // 3. Middle Area: Docked Camera/Transform Tray (with Focused Clip Track) or TimelineView
         if (isCameraMode && showCameraTray) {
             TransformTray(
                 selectedClip = null,
                 camera = animatedCamera,
                 cameraKeyframes = project.cameraKeyframes,
                 isCameraMode = true,
+                projectDurationMs = project.durationMs,
                 playheadMs = playheadMs,
+                hasKeyframeAtPlayhead = hasKeyframeAtPlayhead,
+                onSeek = {
+                    if (isPlaying) isPlaying = false
+                    playheadMs = it
+                },
+                onToggleKeyframe = { toggleKeyframeAtPlayhead() },
                 isSnappingEnabled = isSnappingEnabled,
                 onToggleSnapping = { isSnappingEnabled = it },
                 onUpdateTransform = { dx, dy, dz, dr -> onUpdateCamera(dx, dy, dz, dr) },
@@ -1164,7 +1271,14 @@ fun EditorStudioScreen() {
             TransformTray(
                 selectedClip = animatedSelectedClip ?: selectedClip,
                 isCameraMode = false,
+                projectDurationMs = project.durationMs,
                 playheadMs = playheadMs,
+                hasKeyframeAtPlayhead = hasKeyframeAtPlayhead,
+                onSeek = {
+                    if (isPlaying) isPlaying = false
+                    playheadMs = it
+                },
+                onToggleKeyframe = { toggleKeyframeAtPlayhead() },
                 isSnappingEnabled = isSnappingEnabled,
                 onToggleSnapping = { isSnappingEnabled = it },
                 onUpdateTransform = { dx, dy, ds, dr -> onUpdateTransform(dx, dy, ds, dr) },
@@ -1212,6 +1326,12 @@ fun EditorStudioScreen() {
                 },
                 onClipMoved = { clip, deltaMs ->
                     onClipMoved(clip, deltaMs)
+                },
+                onTrimClipStart = { clip, deltaMs ->
+                    onTrimClipStart(clip, deltaMs)
+                },
+                onTrimClipEnd = { clip, deltaMs ->
+                    onTrimClipEnd(clip, deltaMs)
                 },
                 modifier = Modifier
                     .fillMaxWidth()
