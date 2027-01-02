@@ -1,6 +1,7 @@
 package com.personal.menkueditor
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -27,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -47,8 +51,12 @@ fun TimelineView(
     onUserInteracting: () -> Unit,
     selectedClipId: String?,
     selectedTrackId: String,
+    selectedAudioTrackId: String = "audio_1",
     onSelectClip: (String?) -> Unit,
     onSelectTrack: (String) -> Unit,
+    onSelectAudioTrack: (String) -> Unit = {},
+    onToggleTrackMute: (Track) -> Unit = {},
+    onAddAudioTrack: () -> Unit = {},
     onDeleteTrack: (Track) -> Unit,
     onClipMoved: (Clip, Long) -> Unit,
     onTrimClipStart: (Clip, Long) -> Unit = { _, _ -> },
@@ -211,19 +219,18 @@ fun TimelineView(
                     DeckAccordionHeader(
                         title = "AUDIO DECK",
                         isExpanded = isAudioDeckExpanded,
-                        onToggle = { isAudioDeckExpanded = !isAudioDeckExpanded }
+                        onToggle = { isAudioDeckExpanded = !isAudioDeckExpanded },
+                        onAdd = onAddAudioTrack
                     )
 
                     if (isAudioDeckExpanded) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(45.dp)
-                                .border(0.5.dp, Color(0xFF262626))
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text("BGM / SFX", color = Color(0xFF8E24AA), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        project.audioTracks.forEach { audioTrack ->
+                            AudioTrackHeader(
+                                track = audioTrack,
+                                isSelected = audioTrack.id == selectedAudioTrackId,
+                                onSelect = { onSelectAudioTrack(audioTrack.id) },
+                                onToggleMute = { onToggleTrackMute(audioTrack) }
+                            )
                         }
                     }
                 }
@@ -249,7 +256,6 @@ fun TimelineView(
                     .fillMaxHeight()
                     .pointerInput(Unit) {
                         detectTapGestures {
-                            // Touch empty timeline space = Deselect clip!
                             onSelectClip(null)
                         }
                     }
@@ -305,6 +311,7 @@ fun TimelineView(
                                         currentPlayheadMs = currentPlayheadMs,
                                         pxPerMs = pxPerMs,
                                         isSnapEnabled = isSnapEnabled,
+                                        isAudioLane = false,
                                         selectedClipId = selectedClipId,
                                         onSelectClip = onSelectClip,
                                         onClipMoved = onClipMoved,
@@ -314,43 +321,29 @@ fun TimelineView(
                                         onActiveSnapLine = { activeSnapLineMs = it }
                                     )
                                 }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(30.dp)
-                                        .background(Color(0xFF202020))
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Text("Visual Deck Collapsed", color = Color.Gray, fontSize = 9.sp)
-                                }
                             }
 
                             Spacer(modifier = Modifier.height(24.dp))
 
                             if (isAudioDeckExpanded) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(45.dp)
-                                        .border(0.5.dp, Color(0xFF242424))
-                                        .background(Color(0xFF16101A))
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Text("Audio Lane (Music & Sound Effects)", color = Color.DarkGray, fontSize = 10.sp)
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(30.dp)
-                                        .background(Color(0xFF16101A))
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Text("Audio Deck Collapsed", color = Color.Gray, fontSize = 9.sp)
+                                project.audioTracks.forEach { audioTrack ->
+                                    val trackClips = project.clips.filter { it.trackId == audioTrack.id }
+                                    TrackLane(
+                                        track = audioTrack,
+                                        clips = trackClips,
+                                        allClips = project.clips,
+                                        currentPlayheadMs = currentPlayheadMs,
+                                        pxPerMs = pxPerMs,
+                                        isSnapEnabled = isSnapEnabled,
+                                        isAudioLane = true,
+                                        selectedClipId = selectedClipId,
+                                        onSelectClip = onSelectClip,
+                                        onClipMoved = onClipMoved,
+                                        onTrimClipStart = onTrimClipStart,
+                                        onTrimClipEnd = onTrimClipEnd,
+                                        onOpenTransition = {},
+                                        onActiveSnapLine = { activeSnapLineMs = it }
+                                    )
                                 }
                             }
                         }
@@ -388,7 +381,8 @@ fun TimelineView(
 fun DeckAccordionHeader(
     title: String,
     isExpanded: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    onAdd: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -401,12 +395,20 @@ fun DeckAccordionHeader(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(title, color = Color.LightGray, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-        Icon(
-            if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-            contentDescription = null,
-            tint = Color.Gray,
-            modifier = Modifier.size(14.dp)
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onAdd != null) {
+                IconButton(onClick = onAdd, modifier = Modifier.size(18.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Track", tint = Color(0xFFCE93D8), modifier = Modifier.size(13.dp))
+                }
+                Spacer(modifier = Modifier.width(2.dp))
+            }
+            Icon(
+                if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = Color.Gray,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
 }
 
@@ -449,6 +451,54 @@ fun TrackHeader(
 
         IconButton(onClick = onDelete, modifier = Modifier.size(22.dp)) {
             Icon(Icons.Default.Delete, contentDescription = "Delete Track", tint = Color(0xFFE57373), modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+@Composable
+fun AudioTrackHeader(
+    track: Track,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onToggleMute: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(55.dp)
+            .border(
+                width = if (isSelected) 1.5.dp else 0.5.dp,
+                color = if (isSelected) Color(0xFFCE93D8) else Color(0xFF262626)
+            )
+            .background(if (isSelected) Color(0xFF23192B) else Color(0xFF17121C))
+            .clickable { onSelect() }
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.name,
+                color = if (isSelected) Color(0xFFCE93D8) else Color(0xFFE1BEE7),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (track.isMuted) "Muted" else if (isSelected) "Audio Target" else "Audio Lane",
+                color = if (track.isMuted) Color(0xFFE57373) else Color.Gray,
+                fontSize = 9.sp
+            )
+        }
+
+        IconButton(onClick = onToggleMute, modifier = Modifier.size(22.dp)) {
+            Icon(
+                imageVector = if (track.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = "Mute Track",
+                tint = if (track.isMuted) Color(0xFFE57373) else Color(0xFFCE93D8),
+                modifier = Modifier.size(15.dp)
+            )
         }
     }
 }
@@ -524,6 +574,7 @@ fun TrackLane(
     currentPlayheadMs: Long,
     pxPerMs: Float,
     isSnapEnabled: Boolean,
+    isAudioLane: Boolean,
     selectedClipId: String?,
     onSelectClip: (String?) -> Unit,
     onClipMoved: (Clip, Long) -> Unit,
@@ -554,9 +605,8 @@ fun TrackLane(
             .fillMaxWidth()
             .height(55.dp)
             .border(0.5.dp, Color(0xFF242424))
-            .background(Color(0xFF121212))
+            .background(if (isAudioLane) Color(0xFF15101A) else Color(0xFF121212))
             .clickable {
-                // Clicking an empty part of a track deselects any active clip!
                 currentOnSelectClip(null)
             }
     ) {
@@ -571,7 +621,7 @@ fun TrackLane(
                 MediaType.VIDEO -> Color(0xFF1E88E5)
                 MediaType.IMAGE -> Color(0xFF43A047)
                 MediaType.TEXT -> Color(0xFFFB8C00)
-                MediaType.AUDIO -> Color(0xFF8E24AA)
+                MediaType.AUDIO -> if (clip.isMuted || track.isMuted) Color(0xFF4A3459) else Color(0xFF7B1FA2)
             }
 
             Box(
@@ -648,8 +698,38 @@ fun TrackLane(
                         )
                     }
             ) {
-                // Transition Window Overlay Shading on Left Edge
-                if (clip.transitionId != TransitionRegistry.NONE_ID) {
+                // Pre-cached Audio Waveform Peaks
+                if (clip.mediaType == MediaType.AUDIO && clip.waveformPeaks.isNotEmpty()) {
+                    val peaks = clip.waveformPeaks
+                    val barColor = if (clip.isMuted || track.isMuted) {
+                        Color.Gray.copy(alpha = 0.45f)
+                    } else {
+                        Color(0xFFE1BEE7).copy(alpha = 0.72f)
+                    }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                    ) {
+                        val count = peaks.size
+                        val slotW = size.width / count.toFloat()
+                        val strokeW = (slotW * 0.65f).coerceIn(1.5f, 4f)
+                        val midY = size.height / 2f
+                        for (idx in 0 until count) {
+                            val x = (idx + 0.5f) * slotW
+                            val halfH = (peaks[idx].coerceIn(0.05f, 1f) * midY).coerceAtLeast(2f)
+                            drawLine(
+                                color = barColor,
+                                start = Offset(x, midY - halfH),
+                                end = Offset(x, midY + halfH),
+                                strokeWidth = strokeW
+                            )
+                        }
+                    }
+                }
+
+                // Transition Window Overlay Shading on Left Edge (Visual clips only)
+                if (!isAudioLane && clip.transitionId != TransitionRegistry.NONE_ID) {
                     val effectiveTransMs = clip.transitionDurationMs.coerceIn(100L, clip.durationMs)
                     val transWidthDp = with(density) { (effectiveTransMs * pxPerMs).toDp() }
                         .coerceIn(6.dp, clipWidthDp)
@@ -672,43 +752,57 @@ fun TrackLane(
                 val textStartPad = if (isSelected) 16.dp else 6.dp
                 val textEndPad = if (isSelected) 16.dp else 6.dp
 
-                Text(
-                    text = clip.title,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = textStartPad, end = textEndPad, top = 5.dp)
-                )
-
-                // Keyframe Visual Diamonds rendered at exact clip timestamps
-                val diamondSize = 8.dp
-                val maxOffsetDp = (clipWidthDp - diamondSize - 4.dp).coerceAtLeast(2.dp)
-                clip.keyframes
-                    .filter { it.timeOffsetMs in 0L..clip.durationMs }
-                    .forEach { kf ->
-                        val kfCenterDp = with(density) { (kf.timeOffsetMs * pxPerMs).toDp() }
-                        val clampedX = (kfCenterDp - (diamondSize / 2)).coerceIn(2.dp, maxOffsetDp)
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .offset(x = clampedX, y = (-4).dp)
-                                .size(diamondSize)
-                                .rotate(45f)
-                                .background(Color(0xFF03DAC5))
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isSelected) Color.White else Color(0xFF101010)
-                                )
+                        .padding(start = textStartPad, end = textEndPad, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (clip.isMuted || (isAudioLane && track.isMuted)) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = "Muted",
+                            tint = Color(0xFFFFCDD2),
+                            modifier = Modifier.size(11.dp)
                         )
+                        Spacer(modifier = Modifier.width(3.dp))
                     }
+                    Text(
+                        text = clip.title,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Keyframe Visual Diamonds rendered at exact clip timestamps (Visual clips only)
+                if (!isAudioLane) {
+                    val diamondSize = 8.dp
+                    val maxOffsetDp = (clipWidthDp - diamondSize - 4.dp).coerceAtLeast(2.dp)
+                    clip.keyframes
+                        .filter { it.timeOffsetMs in 0L..clip.durationMs }
+                        .forEach { kf ->
+                            val kfCenterDp = with(density) { (kf.timeOffsetMs * pxPerMs).toDp() }
+                            val clampedX = (kfCenterDp - (diamondSize / 2)).coerceIn(2.dp, maxOffsetDp)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .offset(x = clampedX, y = (-4).dp)
+                                    .size(diamondSize)
+                                    .rotate(45f)
+                                    .background(Color(0xFF03DAC5))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) Color.White else Color(0xFF101010)
+                                    )
+                            )
+                        }
+                }
 
                 // LEFT & RIGHT TRIM HANDLES (Visible on selected clip; snap to clip starts & ends!)
                 if (isSelected) {
-                    // Left Trim Handle
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -733,7 +827,7 @@ fun TrackLane(
                                             val leftEnd = currentTrackClips
                                                 .filter { it.id != c.id && it.timelineStartMs < c.timelineStartMs }
                                                 .maxOfOrNull { minOf(it.timelineStartMs + it.durationMs, c.timelineStartMs) } ?: 0L
-                                            val minStart = if (c.mediaType == MediaType.VIDEO && c.sourceUri.isNotEmpty()) {
+                                            val minStart = if ((c.mediaType == MediaType.VIDEO || c.mediaType == MediaType.AUDIO) && c.sourceUri.isNotEmpty()) {
                                                 maxOf(leftEnd, c.timelineStartMs - c.sourceStartMs)
                                             } else {
                                                 leftEnd
@@ -788,7 +882,6 @@ fun TrackLane(
                         }
                     }
 
-                    // Right Trim Handle
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
@@ -815,7 +908,7 @@ fun TrackLane(
                                                 .filter { it.id != c.id && it.timelineStartMs >= (c.timelineStartMs + c.durationMs) }
                                                 .minOfOrNull { it.timelineStartMs } ?: Long.MAX_VALUE
                                             var maxEnd = rightStart
-                                            if (c.mediaType == MediaType.VIDEO && c.sourceUri.isNotEmpty() && c.sourceDurationMs != Long.MAX_VALUE) {
+                                            if ((c.mediaType == MediaType.VIDEO || c.mediaType == MediaType.AUDIO) && c.sourceUri.isNotEmpty() && c.sourceDurationMs != Long.MAX_VALUE) {
                                                 val sourceLimit = c.timelineStartMs + (c.sourceDurationMs - c.sourceStartMs).coerceAtLeast(200L)
                                                 maxEnd = minOf(maxEnd, sourceLimit)
                                             }
@@ -872,40 +965,42 @@ fun TrackLane(
             }
         }
 
-        // MIDPOINT JUNCTION BUTTONS ([⧓]) BETWEEN TOUCHING CLIPS
-        for (i in 0 until sortedClips.size - 1) {
-            val prevClip = sortedClips[i]
-            val nextClip = sortedClips[i + 1]
-            val prevEnd = prevClip.timelineStartMs + prevClip.durationMs
-            if (abs(prevEnd - nextClip.timelineStartMs) <= 80L) {
-                val seamOffsetDp = with(density) { (nextClip.timelineStartMs * pxPerMs).toDp() }
-                val hasTransition = nextClip.transitionId != TransitionRegistry.NONE_ID
+        // MIDPOINT JUNCTION BUTTONS ([⧓]) BETWEEN TOUCHING VISUAL CLIPS
+        if (!isAudioLane) {
+            for (i in 0 until sortedClips.size - 1) {
+                val prevClip = sortedClips[i]
+                val nextClip = sortedClips[i + 1]
+                val prevEnd = prevClip.timelineStartMs + prevClip.durationMs
+                if (abs(prevEnd - nextClip.timelineStartMs) <= 80L) {
+                    val seamOffsetDp = with(density) { (nextClip.timelineStartMs * pxPerMs).toDp() }
+                    val hasTransition = nextClip.transitionId != TransitionRegistry.NONE_ID
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .offset(x = (seamOffsetDp - 11.dp).coerceAtLeast(0.dp))
-                        .size(22.dp)
-                        .background(
-                            color = if (hasTransition) Color(0xFFCE93D8) else Color(0xFF222222),
-                            shape = RoundedCornerShape(5.dp)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset(x = (seamOffsetDp - 11.dp).coerceAtLeast(0.dp))
+                            .size(22.dp)
+                            .background(
+                                color = if (hasTransition) Color(0xFFCE93D8) else Color(0xFF222222),
+                                shape = RoundedCornerShape(5.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = Color.White,
+                                shape = RoundedCornerShape(5.dp)
+                            )
+                            .clickable {
+                                currentOnOpenTransition(nextClip.id)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CompareArrows,
+                            contentDescription = "Edit Junction Transition",
+                            tint = if (hasTransition) Color.Black else Color.White,
+                            modifier = Modifier.size(14.dp)
                         )
-                        .border(
-                            width = 1.dp,
-                            color = Color.White,
-                            shape = RoundedCornerShape(5.dp)
-                        )
-                        .clickable {
-                            currentOnOpenTransition(nextClip.id)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CompareArrows,
-                        contentDescription = "Edit Junction Transition",
-                        tint = if (hasTransition) Color.Black else Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    }
                 }
             }
         }
