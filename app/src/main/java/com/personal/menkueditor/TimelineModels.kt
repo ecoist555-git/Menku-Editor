@@ -138,6 +138,7 @@ data class Clip(
     var mediaType: MediaType,
     var sourceUri: String,
     var proxyPath: String? = null,
+    var isProxying: Boolean = false,
 
     // Timeline Placement (in milliseconds)
     var timelineStartMs: Long,
