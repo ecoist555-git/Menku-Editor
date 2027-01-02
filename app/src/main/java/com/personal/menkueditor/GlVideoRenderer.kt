@@ -327,46 +327,52 @@ class GlVideoRenderer(
         }
 
         // --- TRANSITION PASS (Dual Offscreen FBOs A -> B) ---
+        // Top-to-bottom timeline order: lower zIndex = behind on canvas, higher zIndex = in front on canvas
         fboA.ensureSize(surfaceWidth, surfaceHeight)
         fboB.ensureSize(surfaceWidth, surfaceHeight)
 
         val outId = trans.outgoingClip?.id
         val inId = trans.incomingClip?.id
         val otherLayers = s.layers.filter { it.clip.id != outId && it.clip.id != inId }
-        val belowLayers = otherLayers.filter { it.zIndex < trans.incomingTrackZ }
-        val aboveLayers = otherLayers.filter { it.zIndex > trans.incomingTrackZ }
+        val behindLayers = otherLayers.filter { it.zIndex < trans.incomingTrackZ }
+        val frontLayers = otherLayers.filter { it.zIndex > trans.incomingTrackZ }
 
         if (trans.applyToLayersBelow) {
+            // COMPOUND TRANSITION:
+            // Tracks visually below in timeline (z > incomingTrackZ) draw in front of the transitioning clip inside FBO A & B
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
             GLES20.glViewport(0, 0, fboA.width, fboA.height)
             GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClearColor(0f, 0f, 0f, 0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            for (layer in trans.outgoingBelowLayers) drawLayer(layer, s)
             drawTransitionSide(trans.outgoingClip, trans.outgoingTransform, trans.incomingTrackZ, trans.outgoingIsPrimaryVideo, s)
+            for (layer in trans.outgoingBelowLayers) drawLayer(layer, s)
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboB.fboId)
             GLES20.glViewport(0, 0, fboB.width, fboB.height)
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClearColor(0f, 0f, 0f, 0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            val fboBBelow = if (trans.incomingBelowLayers.isNotEmpty() || trans.outgoingBelowLayers.isNotEmpty()) {
+            drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
+            val fboBFront = if (trans.incomingBelowLayers.isNotEmpty() || trans.outgoingBelowLayers.isNotEmpty()) {
                 trans.incomingBelowLayers
             } else {
-                belowLayers
+                frontLayers
             }
-            for (layer in fboBBelow) drawLayer(layer, s)
-            drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
+            for (layer in fboBFront) drawLayer(layer, s)
 
+            // Composite onto Screen: Behind tracks -> Transition Quad (with foreground overlays)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            drawTransitionQuad(trans.spec, fboA.texId, fboB.texId, trans.progress)
 
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            for (layer in aboveLayers) drawLayer(layer, s)
+            for (layer in behindLayers) drawLayer(layer, s)
+
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            drawTransitionQuad(trans.spec, fboA.texId, fboB.texId, trans.progress)
         } else {
+            // SINGLE-LAYER TRANSITION: Behind & front tracks stay untouched
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA.fboId)
             GLES20.glViewport(0, 0, fboA.width, fboA.height)
             GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -380,19 +386,20 @@ class GlVideoRenderer(
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             drawTransitionSide(trans.incomingClip, trans.incomingTransform, trans.incomingTrackZ, trans.incomingIsPrimaryVideo, s)
 
+            // Draw Screen: Behind tracks -> Transition Quad -> Front tracks
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            for (layer in belowLayers) drawLayer(layer, s)
+            for (layer in behindLayers) drawLayer(layer, s)
 
             GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             drawTransitionQuad(trans.spec, fboA.texId, fboB.texId, trans.progress)
 
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            for (layer in aboveLayers) drawLayer(layer, s)
+            for (layer in frontLayers) drawLayer(layer, s)
         }
     }
 
