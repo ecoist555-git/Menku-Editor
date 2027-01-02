@@ -139,9 +139,9 @@ fun EditorStudioScreen() {
                 name = "My Menku Cut",
                 durationMs = 15000L,
                 tracks = mutableListOf(
-                    Track(id = "layer_1", name = "Layer 1", zIndex = 2),
+                    Track(id = "layer_1", name = "Layer 1", zIndex = 0),
                     Track(id = "layer_2", name = "Layer 2", zIndex = 1),
-                    Track(id = "layer_3", name = "Layer 3", zIndex = 0)
+                    Track(id = "layer_3", name = "Layer 3", zIndex = 2)
                 ),
                 clips = mutableListOf(
                     Clip(
@@ -596,11 +596,12 @@ fun EditorStudioScreen() {
                 (inClip.timelineStartMs + 60L).coerceAtMost(inClip.timelineStartMs + inClip.durationMs - 1L)
             )
 
+            // Tracks visually below in timeline sit at z > inTrackZ (drawn in front on canvas)
             val outgoingBelow = if (inClip.applyTransitionToLayersBelow && outgoingSampleMs >= 0L) {
                 project.clips
                     .filter { clip ->
                         val z = trackZMap[clip.trackId] ?: 0
-                        z < inTrackZ &&
+                        z > inTrackZ &&
                             outgoingSampleMs >= clip.timelineStartMs &&
                             outgoingSampleMs < (clip.timelineStartMs + clip.durationMs)
                     }
@@ -619,7 +620,7 @@ fun EditorStudioScreen() {
                 project.clips
                     .filter { clip ->
                         val z = trackZMap[clip.trackId] ?: 0
-                        z < inTrackZ &&
+                        z > inTrackZ &&
                             incomingSampleMs >= clip.timelineStartMs &&
                             incomingSampleMs < (clip.timelineStartMs + clip.durationMs)
                     }
@@ -705,8 +706,23 @@ fun EditorStudioScreen() {
                 val clipEnd = currentVideo.timelineStartMs + currentVideo.durationMs
 
                 if (syncPlayhead >= clipEnd) {
-                    exoPlayer.pause()
-                    playheadMs = clipEnd
+                    val nextContinuousVideo = project.clips
+                        .filter {
+                            it.mediaType == MediaType.VIDEO &&
+                                it.sourceUri == currentVideo.sourceUri &&
+                                it.sourceUri.isNotEmpty() &&
+                                kotlin.math.abs(it.timelineStartMs - clipEnd) <= 40L &&
+                                kotlin.math.abs(it.sourceStartMs - (currentVideo.sourceStartMs + currentVideo.durationMs)) <= 80L
+                        }
+                        .maxByOrNull { currentTrackZ[it.trackId] ?: 0 }
+
+                    if (nextContinuousVideo != null) {
+                        // Seamless handoff across continuous split cuts (no pause/seek stall!)
+                        playheadMs = maxOf(clipEnd, nextContinuousVideo.timelineStartMs)
+                    } else {
+                        exoPlayer.pause()
+                        playheadMs = clipEnd
+                    }
                 } else {
                     playheadMs = maxOf(playheadMs, syncPlayhead)
                 }
@@ -934,7 +950,7 @@ fun EditorStudioScreen() {
         swapped[fromIdx] = swapped[toIdx]
         swapped[toIdx] = temp
         val updatedTracks = swapped.mapIndexed { i, t ->
-            t.copy(zIndex = swapped.size - 1 - i)
+            t.copy(zIndex = i)
         }.toMutableList()
         project = project.copy(tracks = updatedTracks)
         AppLogger.log("LAYER", "Swapped track '${temp.name}' with '${updatedTracks[fromIdx].name}'")
@@ -984,7 +1000,7 @@ fun EditorStudioScreen() {
         pushUndoSnapshot()
         val remainingTracks = project.tracks.filter { it.id != track.id }
         val updatedTracks = remainingTracks.mapIndexed { i, t ->
-            t.copy(zIndex = remainingTracks.size - 1 - i)
+            t.copy(zIndex = i)
         }.toMutableList()
         val updatedClips = project.clips.filter { it.trackId != track.id }.toMutableList()
         project = project.copy(tracks = updatedTracks, clips = updatedClips)
@@ -1422,7 +1438,7 @@ fun EditorStudioScreen() {
                 val newId = "layer_${UUID.randomUUID().toString().take(6)}"
                 val combined = project.tracks + Track(id = newId, name = "Layer $nextNum", zIndex = 0)
                 val updated = combined.mapIndexed { i, t ->
-                    t.copy(zIndex = combined.size - 1 - i)
+                    t.copy(zIndex = i)
                 }.toMutableList()
                 project = project.copy(tracks = updated)
                 selectedTrackId = newId
