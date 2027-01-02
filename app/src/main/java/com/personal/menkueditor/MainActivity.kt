@@ -41,7 +41,8 @@ private const val MAX_UNDO_HISTORY = 40
 private data class EditorSnapshot(
     val project: Project,
     val selectedClipId: String?,
-    val selectedTrackId: String
+    val selectedTrackId: String,
+    val selectedAudioTrackId: String
 )
 
 private fun deepCopyProject(source: Project): Project {
@@ -49,6 +50,7 @@ private fun deepCopyProject(source: Project): Project {
         camera = source.camera.copy(),
         cameraKeyframes = source.cameraKeyframes.map { it.copy() }.toMutableList(),
         tracks = source.tracks.map { it.copy() }.toMutableList(),
+        audioTracks = source.audioTracks.map { it.copy() }.toMutableList(),
         clips = source.clips.map { clip ->
             clip.copy(
                 transform = clip.transform.copy(),
@@ -126,10 +128,20 @@ fun EditorStudioScreen() {
         }
     }
 
+    val audioDeckEngine = remember {
+        AudioDeckEngine(context)
+    }
+
     DisposableEffect(exoPlayer) {
         onDispose {
             exoPlayer.clearVideoSurface()
             exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(audioDeckEngine) {
+        onDispose {
+            audioDeckEngine.release()
         }
     }
 
@@ -142,6 +154,10 @@ fun EditorStudioScreen() {
                     Track(id = "layer_1", name = "Layer 1", zIndex = 0),
                     Track(id = "layer_2", name = "Layer 2", zIndex = 1),
                     Track(id = "layer_3", name = "Layer 3", zIndex = 2)
+                ),
+                audioTracks = mutableListOf(
+                    Track(id = "audio_1", name = "BGM", zIndex = 0),
+                    Track(id = "audio_2", name = "SFX", zIndex = 1)
                 ),
                 clips = mutableListOf(
                     Clip(
@@ -177,6 +193,7 @@ fun EditorStudioScreen() {
     var isPlaying by remember { mutableStateOf(false) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
     var selectedTrackId by remember { mutableStateOf("layer_1") }
+    var selectedAudioTrackId by remember { mutableStateOf("audio_1") }
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
 
     var pendingTrackSwap by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -184,6 +201,7 @@ fun EditorStudioScreen() {
     var showTransformTray by remember { mutableStateOf(false) }
     var showTransitionTray by remember { mutableStateOf(false) }
     var showEffectsTray by remember { mutableStateOf(false) }
+    var showAudioTray by remember { mutableStateOf(false) }
     var isCameraMode by remember { mutableStateOf(false) }
     var showCameraTray by remember { mutableStateOf(false) }
     var isSnappingEnabled by remember { mutableStateOf(true) }
@@ -193,6 +211,13 @@ fun EditorStudioScreen() {
     val undoStack = remember { mutableStateListOf<EditorSnapshot>() }
     val redoStack = remember { mutableStateListOf<EditorSnapshot>() }
     var lastContinuousEditMs by remember { mutableStateOf(0L) }
+
+    fun closeAllTrays() {
+        showTransformTray = false
+        showTransitionTray = false
+        showEffectsTray = false
+        showAudioTray = false
+    }
 
     fun pushUndoSnapshot(isContinuous: Boolean = false) {
         val now = System.currentTimeMillis()
@@ -210,7 +235,8 @@ fun EditorStudioScreen() {
             EditorSnapshot(
                 project = deepCopyProject(project),
                 selectedClipId = selectedClipId,
-                selectedTrackId = selectedTrackId
+                selectedTrackId = selectedTrackId,
+                selectedAudioTrackId = selectedAudioTrackId
             )
         )
         if (undoStack.size > MAX_UNDO_HISTORY) {
@@ -228,18 +254,16 @@ fun EditorStudioScreen() {
             EditorSnapshot(
                 project = deepCopyProject(project),
                 selectedClipId = selectedClipId,
-                selectedTrackId = selectedTrackId
+                selectedTrackId = selectedTrackId,
+                selectedAudioTrackId = selectedAudioTrackId
             )
         )
         val previous = undoStack.removeAt(undoStack.lastIndex)
         project = deepCopyProject(previous.project)
         selectedClipId = previous.selectedClipId
         selectedTrackId = previous.selectedTrackId
-        if (selectedClipId == null) {
-            showTransformTray = false
-            showTransitionTray = false
-            showEffectsTray = false
-        }
+        selectedAudioTrackId = previous.selectedAudioTrackId
+        if (selectedClipId == null) closeAllTrays()
         AppLogger.log("HISTORY", "Undo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
     }
 
@@ -252,19 +276,34 @@ fun EditorStudioScreen() {
             EditorSnapshot(
                 project = deepCopyProject(project),
                 selectedClipId = selectedClipId,
-                selectedTrackId = selectedTrackId
+                selectedTrackId = selectedTrackId,
+                selectedAudioTrackId = selectedAudioTrackId
             )
         )
         val next = redoStack.removeAt(redoStack.lastIndex)
         project = deepCopyProject(next.project)
         selectedClipId = next.selectedClipId
         selectedTrackId = next.selectedTrackId
-        if (selectedClipId == null) {
-            showTransformTray = false
-            showTransitionTray = false
-            showEffectsTray = false
-        }
+        selectedAudioTrackId = next.selectedAudioTrackId
+        if (selectedClipId == null) closeAllTrays()
         AppLogger.log("HISTORY", "Redo applied (undo: ${undoStack.size}, redo: ${redoStack.size})")
+    }
+
+    fun queueWaveformForUri(uriString: String) {
+        if (uriString.isEmpty()) return
+        audioDeckEngine.requestWaveformPeaks(uriString) { readyUri, peaks ->
+            val needsUpdate = project.clips.any {
+                it.mediaType == MediaType.AUDIO && it.sourceUri == readyUri && it.waveformPeaks.isEmpty()
+            }
+            if (needsUpdate) {
+                val updated = project.clips.map { clip ->
+                    if (clip.mediaType == MediaType.AUDIO && clip.sourceUri == readyUri && clip.waveformPeaks.isEmpty()) {
+                        clip.copy(waveformPeaks = peaks)
+                    } else clip
+                }.toMutableList()
+                project = project.copy(clips = updated)
+            }
+        }
     }
 
     val selectedClip = project.clips.find { it.id == selectedClipId }
@@ -356,11 +395,12 @@ fun EditorStudioScreen() {
     }
     val animatedCamera = getAnimatedCamera(project, playheadMs)
 
-    // Keyframe states for the transport button (targets Camera in Camera Mode, else Selected Clip)
+    // Keyframe states for the transport button (targets Camera in Camera Mode, else Selected Visual Clip)
     val canKeyframe = if (isCameraMode) {
         true
     } else {
         selectedClip != null &&
+            selectedClip.mediaType != MediaType.AUDIO &&
             playheadMs >= selectedClip.timelineStartMs &&
             playheadMs <= (selectedClip.timelineStartMs + selectedClip.durationMs)
     }
@@ -405,6 +445,7 @@ fun EditorStudioScreen() {
         }
 
         val clip = project.clips.find { it.id == selectedClipId } ?: return
+        if (clip.mediaType == MediaType.AUDIO) return
         pushUndoSnapshot()
 
         val currentPlayhead = playheadMs
@@ -527,6 +568,19 @@ fun EditorStudioScreen() {
         project = project.copy(clips = updatedClips)
     }
 
+    fun onUpdateClipAudio(volume: Float, isMuted: Boolean) {
+        val selected = project.clips.find { it.id == selectedClipId } ?: return
+        val changedDiscrete = selected.isMuted != isMuted
+        pushUndoSnapshot(isContinuous = !changedDiscrete)
+
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == selected.id) {
+                clip.copy(volume = volume.coerceIn(0f, 1f), isMuted = isMuted)
+            } else clip
+        }.toMutableList()
+        project = project.copy(clips = updatedClips)
+    }
+
     fun hasCollision(trackId: String, startMs: Long, durationMs: Long, excludeClipId: String): Boolean {
         val endMs = startMs + durationMs
         return project.clips.any {
@@ -546,7 +600,30 @@ fun EditorStudioScreen() {
         .filter { it.mediaType == MediaType.VIDEO && it.sourceUri.isNotEmpty() }
         .maxByOrNull { trackZMap[it.trackId] ?: 0 }
 
+    // Sync primary video volume & mute
+    val primaryVideoVol = if (activeVideoClip == null || activeVideoClip.isMuted) {
+        0f
+    } else {
+        activeVideoClip.volume.coerceIn(0f, 1f)
+    }
+    LaunchedEffect(activeVideoClip?.id, activeVideoClip?.isMuted, activeVideoClip?.volume) {
+        exoPlayer.volume = primaryVideoVol
+    }
+
+    // Sync multi-lane Audio Deck Engine
+    val activeAudioClips = visibleClipsAtPlayhead.filter { it.mediaType == MediaType.AUDIO }
+    val mutedAudioTrackIds = project.audioTracks.filter { it.isMuted }.map { it.id }.toSet()
+    LaunchedEffect(playheadMs, isPlaying, activeAudioClips, mutedAudioTrackIds) {
+        audioDeckEngine.syncAudio(
+            activeAudioClips = activeAudioClips,
+            mutedTrackIds = mutedAudioTrackIds,
+            playheadMs = playheadMs,
+            isPlaying = isPlaying
+        )
+    }
+
     val visibleLayers = visibleClipsAtPlayhead
+        .filter { it.mediaType != MediaType.AUDIO }
         .sortedBy { trackZMap[it.trackId] ?: 0 }
         .map { clip ->
             RenderLayerData(
@@ -559,7 +636,7 @@ fun EditorStudioScreen() {
 
     val activeTransition = project.clips
         .asSequence()
-        .filter { it.transitionId != TransitionRegistry.NONE_ID }
+        .filter { it.mediaType != MediaType.AUDIO && it.transitionId != TransitionRegistry.NONE_ID }
         .mapNotNull { inClip ->
             val outgoing = project.clips
                 .filter {
@@ -596,12 +673,11 @@ fun EditorStudioScreen() {
                 (inClip.timelineStartMs + 60L).coerceAtMost(inClip.timelineStartMs + inClip.durationMs - 1L)
             )
 
-            // Tracks visually below in timeline sit at z > inTrackZ (drawn in front on canvas)
             val outgoingBelow = if (inClip.applyTransitionToLayersBelow && outgoingSampleMs >= 0L) {
                 project.clips
                     .filter { clip ->
-                        val z = trackZMap[clip.trackId] ?: 0
-                        z > inTrackZ &&
+                        clip.mediaType != MediaType.AUDIO &&
+                            (trackZMap[clip.trackId] ?: 0) > inTrackZ &&
                             outgoingSampleMs >= clip.timelineStartMs &&
                             outgoingSampleMs < (clip.timelineStartMs + clip.durationMs)
                     }
@@ -619,8 +695,8 @@ fun EditorStudioScreen() {
             val incomingBelow = if (inClip.applyTransitionToLayersBelow) {
                 project.clips
                     .filter { clip ->
-                        val z = trackZMap[clip.trackId] ?: 0
-                        z > inTrackZ &&
+                        clip.mediaType != MediaType.AUDIO &&
+                            (trackZMap[clip.trackId] ?: 0) > inTrackZ &&
                             incomingSampleMs >= clip.timelineStartMs &&
                             incomingSampleMs < (clip.timelineStartMs + clip.durationMs)
                     }
@@ -717,7 +793,6 @@ fun EditorStudioScreen() {
                         .maxByOrNull { currentTrackZ[it.trackId] ?: 0 }
 
                     if (nextContinuousVideo != null) {
-                        // Seamless handoff across continuous split cuts (no pause/seek stall!)
                         playheadMs = maxOf(clipEnd, nextContinuousVideo.timelineStartMs)
                     } else {
                         exoPlayer.pause()
@@ -818,9 +893,7 @@ fun EditorStudioScreen() {
         selectedClipId = newClip.id
         isCameraMode = false
         showCameraTray = false
-        showTransformTray = false
-        showTransitionTray = false
-        showEffectsTray = false
+        closeAllTrays()
         project = project.copy(clips = updatedClips, durationMs = newDuration)
     }
 
@@ -871,13 +944,47 @@ fun EditorStudioScreen() {
         }
     }
 
+    val audioPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(context, uri)
+                val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                val titleStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                val insertDurationMs = durationStr?.toLongOrNull() ?: 10000L
+                retriever.release()
+
+                val targetAudioTrack = selectedAudioTrackId.ifEmpty {
+                    project.audioTracks.firstOrNull()?.id ?: "audio_1"
+                }
+                val uriStr = uri.toString()
+                val newClip = Clip(
+                    id = UUID.randomUUID().toString(),
+                    trackId = targetAudioTrack,
+                    title = titleStr?.takeIf { it.isNotBlank() } ?: "Audio Track",
+                    mediaType = MediaType.AUDIO,
+                    sourceUri = uriStr,
+                    timelineStartMs = playheadMs,
+                    durationMs = insertDurationMs,
+                    sourceDurationMs = insertDurationMs,
+                    waveformPeaks = audioDeckEngine.getCachedPeaks(uriStr) ?: emptyList()
+                )
+                insertClipWithRipple(newClip)
+                queueWaveformForUri(uriStr)
+                AppLogger.log("IMPORT_AUDIO", "Added audio ($insertDurationMs ms) on $targetAudioTrack")
+            } catch (e: Exception) {
+                AppLogger.log("IMPORT_ERROR", e.message ?: "Failed audio import")
+            }
+        }
+    }
+
     val replacePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             val selected = project.clips.find { it.id == selectedClipId } ?: return@rememberLauncherForActivityResult
             pushUndoSnapshot()
 
             var newSourceDuration = Long.MAX_VALUE
-            if (selected.mediaType == MediaType.VIDEO) {
+            if (selected.mediaType == MediaType.VIDEO || selected.mediaType == MediaType.AUDIO) {
                 try {
                     val retriever = MediaMetadataRetriever()
                     retriever.setDataSource(context, uri)
@@ -888,28 +995,83 @@ fun EditorStudioScreen() {
                 }
             }
 
+            val uriStr = uri.toString()
             val updated = project.clips.map {
                 if (it.id == selected.id) {
                     val clampedDur = if (newSourceDuration != Long.MAX_VALUE) {
                         it.durationMs.coerceAtMost(newSourceDuration)
                     } else it.durationMs
                     it.copy(
-                        sourceUri = uri.toString(),
+                        sourceUri = uriStr,
                         title = "Replaced (${it.mediaType})",
                         sourceStartMs = 0L,
                         sourceDurationMs = newSourceDuration,
-                        durationMs = clampedDur
+                        durationMs = clampedDur,
+                        waveformPeaks = if (it.mediaType == MediaType.AUDIO) {
+                            audioDeckEngine.getCachedPeaks(uriStr) ?: emptyList()
+                        } else it.waveformPeaks
                     )
                 } else it
             }
             project = project.copy(clips = updated.toMutableList())
             AppLogger.log("REPLACE", "Replaced source for clip '${selected.title}'")
             if (selected.mediaType == MediaType.VIDEO) {
-                loadedVideoUri = uri.toString()
+                loadedVideoUri = uriStr
                 exoPlayer.setMediaItem(MediaItem.fromUri(uri))
                 exoPlayer.prepare()
+            } else if (selected.mediaType == MediaType.AUDIO) {
+                queueWaveformForUri(uriStr)
             }
         }
+    }
+
+    fun extractAudioFromSelectedVideo() {
+        val videoClip = project.clips.find { it.id == selectedClipId } ?: return
+        if (videoClip.mediaType != MediaType.VIDEO || videoClip.sourceUri.isEmpty()) return
+        pushUndoSnapshot()
+
+        // Pick first open audio track at this timestamp, or create a new audio lane
+        var updatedAudioTracks = project.audioTracks.toMutableList()
+        var targetAudioTrack = updatedAudioTracks.firstOrNull { track ->
+            !hasCollision(track.id, videoClip.timelineStartMs, videoClip.durationMs, "")
+        }
+        if (targetAudioTrack == null) {
+            val nextNum = updatedAudioTracks.size + 1
+            val newAudioTrack = Track(
+                id = "audio_${UUID.randomUUID().toString().take(6)}",
+                name = "Audio $nextNum",
+                zIndex = updatedAudioTracks.size
+            )
+            updatedAudioTracks.add(newAudioTrack)
+            targetAudioTrack = newAudioTrack
+        }
+
+        val extractedAudio = Clip(
+            id = UUID.randomUUID().toString(),
+            trackId = targetAudioTrack.id,
+            title = "${videoClip.title} (Audio)",
+            mediaType = MediaType.AUDIO,
+            sourceUri = videoClip.sourceUri,
+            timelineStartMs = videoClip.timelineStartMs,
+            durationMs = videoClip.durationMs,
+            sourceStartMs = videoClip.sourceStartMs,
+            sourceDurationMs = videoClip.sourceDurationMs,
+            volume = videoClip.volume,
+            isMuted = false,
+            waveformPeaks = audioDeckEngine.getCachedPeaks(videoClip.sourceUri) ?: emptyList()
+        )
+
+        val updatedClips = project.clips.map { clip ->
+            if (clip.id == videoClip.id) clip.copy(isMuted = true) else clip
+        }.toMutableList()
+        updatedClips.add(extractedAudio)
+
+        selectedAudioTrackId = targetAudioTrack.id
+        selectedClipId = extractedAudio.id
+        closeAllTrays()
+        project = project.copy(audioTracks = updatedAudioTracks, clips = updatedClips)
+        queueWaveformForUri(videoClip.sourceUri)
+        AppLogger.log("AUDIO", "Extracted audio from '${videoClip.title}' to ${targetAudioTrack.name}")
     }
 
     fun addTextClip() {
@@ -958,6 +1120,23 @@ fun EditorStudioScreen() {
 
     fun moveSelectedClipUp() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
+        if (clip.mediaType == MediaType.AUDIO) {
+            val idx = project.audioTracks.indexOfFirst { it.id == clip.trackId }
+            if (idx > 0) {
+                val targetTrack = project.audioTracks[idx - 1]
+                if (!hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)) {
+                    pushUndoSnapshot()
+                    val updatedClips = project.clips.map {
+                        if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+                    }.toMutableList()
+                    project = project.copy(clips = updatedClips)
+                    selectedAudioTrackId = targetTrack.id
+                    AppLogger.log("AUDIO", "Moved '${clip.title}' up to ${targetTrack.name}")
+                }
+            }
+            return
+        }
+
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
         if (currentTrackIndex > 0) {
             val targetTrack = project.tracks[currentTrackIndex - 1]
@@ -978,6 +1157,23 @@ fun EditorStudioScreen() {
 
     fun moveSelectedClipDown() {
         val clip = project.clips.find { it.id == selectedClipId } ?: return
+        if (clip.mediaType == MediaType.AUDIO) {
+            val idx = project.audioTracks.indexOfFirst { it.id == clip.trackId }
+            if (idx != -1 && idx < project.audioTracks.size - 1) {
+                val targetTrack = project.audioTracks[idx + 1]
+                if (!hasCollision(targetTrack.id, clip.timelineStartMs, clip.durationMs, clip.id)) {
+                    pushUndoSnapshot()
+                    val updatedClips = project.clips.map {
+                        if (it.id == clip.id) it.copy(trackId = targetTrack.id) else it
+                    }.toMutableList()
+                    project = project.copy(clips = updatedClips)
+                    selectedAudioTrackId = targetTrack.id
+                    AppLogger.log("AUDIO", "Moved '${clip.title}' down to ${targetTrack.name}")
+                }
+            }
+            return
+        }
+
         val currentTrackIndex = project.tracks.indexOfFirst { it.id == clip.trackId }
         if (currentTrackIndex < project.tracks.size - 1 && currentTrackIndex != -1) {
             val targetTrack = project.tracks[currentTrackIndex + 1]
@@ -1006,9 +1202,7 @@ fun EditorStudioScreen() {
         project = project.copy(tracks = updatedTracks, clips = updatedClips)
         if (selectedClipId != null && updatedClips.none { it.id == selectedClipId }) {
             selectedClipId = null
-            showTransformTray = false
-            showTransitionTray = false
-            showEffectsTray = false
+            closeAllTrays()
         }
         if (selectedTrackId == track.id) {
             selectedTrackId = updatedTracks.firstOrNull()?.id ?: ""
@@ -1022,9 +1216,7 @@ fun EditorStudioScreen() {
         val clip = project.clips.find { it.id == selectedClipId }
         val updatedClips = project.clips.filter { it.id != selectedClipId }.toMutableList()
         selectedClipId = null
-        showTransformTray = false
-        showTransitionTray = false
-        showEffectsTray = false
+        closeAllTrays()
         project = project.copy(clips = updatedClips)
         AppLogger.log("CLIP", "Deleted clip: '${clip?.title}'")
     }
@@ -1109,7 +1301,7 @@ fun EditorStudioScreen() {
             .maxOfOrNull { minOf(it.timelineStartMs + it.durationMs, target.timelineStartMs) } ?: 0L
 
         var minAllowedDelta = prevClipEndMs - target.timelineStartMs
-        if (target.mediaType == MediaType.VIDEO && target.sourceUri.isNotEmpty()) {
+        if ((target.mediaType == MediaType.VIDEO || target.mediaType == MediaType.AUDIO) && target.sourceUri.isNotEmpty()) {
             minAllowedDelta = maxOf(minAllowedDelta, -target.sourceStartMs)
         }
         val maxAllowedDelta = target.durationMs - minDurationMs
@@ -1122,7 +1314,7 @@ fun EditorStudioScreen() {
 
         val newStart = target.timelineStartMs + clampedDelta
         val newDuration = target.durationMs - clampedDelta
-        val newSourceStart = if (target.mediaType == MediaType.VIDEO && target.sourceUri.isNotEmpty()) {
+        val newSourceStart = if ((target.mediaType == MediaType.VIDEO || target.mediaType == MediaType.AUDIO) && target.sourceUri.isNotEmpty()) {
             (target.sourceStartMs + clampedDelta).coerceAtLeast(0L)
         } else {
             target.sourceStartMs
@@ -1159,7 +1351,10 @@ fun EditorStudioScreen() {
             nextClipStartMs - target.timelineStartMs
         }
 
-        if (target.mediaType == MediaType.VIDEO && target.sourceUri.isNotEmpty() && target.sourceDurationMs != Long.MAX_VALUE) {
+        if ((target.mediaType == MediaType.VIDEO || target.mediaType == MediaType.AUDIO) &&
+            target.sourceUri.isNotEmpty() &&
+            target.sourceDurationMs != Long.MAX_VALUE
+        ) {
             val remainingSource = (target.sourceDurationMs - target.sourceStartMs).coerceAtLeast(minDurationMs)
             maxAllowedDuration = minOf(maxAllowedDuration, remainingSource)
         }
@@ -1184,6 +1379,7 @@ fun EditorStudioScreen() {
     // Live Clip Transform Modifier
     fun onUpdateTransform(deltaX: Float, deltaY: Float, deltaScale: Float, deltaRot: Float) {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
+        if (selected.mediaType == MediaType.AUDIO) return
         pushUndoSnapshot(isContinuous = true)
 
         val currentPlayhead = playheadMs
@@ -1219,6 +1415,7 @@ fun EditorStudioScreen() {
 
     fun onSetExactTransform(x: Float?, y: Float?, scale: Float?, rot: Float?) {
         val selected = project.clips.find { it.id == selectedClipId } ?: return
+        if (selected.mediaType == MediaType.AUDIO) return
         pushUndoSnapshot(isContinuous = true)
 
         val currentPlayhead = playheadMs
@@ -1304,6 +1501,10 @@ fun EditorStudioScreen() {
     val canSplit = selectedClip != null &&
         playheadMs > selectedClip.timelineStartMs &&
         playheadMs < (selectedClip.timelineStartMs + selectedClip.durationMs)
+
+    val canExtractAudio = selectedClip != null &&
+        selectedClip.mediaType == MediaType.VIDEO &&
+        selectedClip.sourceUri.isNotEmpty()
 
     // SAFEGUARD DIALOG
     if (pendingTrackSwap != null) {
@@ -1399,13 +1600,13 @@ fun EditorStudioScreen() {
     // MAIN COMPOSABLE LAYOUT
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // 1. 16:9 Canvas (Permanent OpenGL Multi-Layer Compositor + Transitions + Chroma Key + Shadow!)
+        // 1. 16:9 Canvas (Hide gizmo when an Audio clip is selected)
         PreviewCanvas(
             exoPlayer = exoPlayer,
             visibleLayers = visibleLayers,
             activeTransition = activeTransition,
             shouldSnapshotPrimaryVideo = shouldSnapshotPrimaryVideo,
-            selectedClip = animatedSelectedClip,
+            selectedClip = if (animatedSelectedClip?.mediaType == MediaType.AUDIO) null else animatedSelectedClip,
             camera = animatedCamera,
             isCameraMode = isCameraMode,
             isSnappingEnabled = isSnappingEnabled,
@@ -1414,7 +1615,7 @@ fun EditorStudioScreen() {
             modifier = Modifier.weight(0.42f)
         )
 
-        // 2. Transport Bar with Undo/Redo + PowerDirector Keyframe Diamond Button!
+        // 2. Transport Bar
         StudioTransportBar(
             playheadMs = playheadMs,
             isPlaying = isPlaying,
@@ -1450,7 +1651,7 @@ fun EditorStudioScreen() {
             }
         )
 
-        // 3. Middle Area: Docked Camera / Transform / Transition / Effects Tray or TimelineView
+        // 3. Middle Area: Active Tray or TimelineView
         if (isCameraMode && showCameraTray) {
             TransformTray(
                 selectedClip = null,
@@ -1477,7 +1678,7 @@ fun EditorStudioScreen() {
                     .fillMaxWidth()
                     .weight(0.58f)
             )
-        } else if (showTransformTray && selectedClip != null) {
+        } else if (showTransformTray && selectedClip != null && selectedClip.mediaType != MediaType.AUDIO) {
             TransformTray(
                 selectedClip = animatedSelectedClip ?: selectedClip,
                 isCameraMode = false,
@@ -1501,7 +1702,7 @@ fun EditorStudioScreen() {
                     .fillMaxWidth()
                     .weight(0.58f)
             )
-        } else if (showTransitionTray && selectedClip != null) {
+        } else if (showTransitionTray && selectedClip != null && selectedClip.mediaType != MediaType.AUDIO) {
             TransitionTray(
                 selectedClip = selectedClip,
                 onSelectTransition = { tid, dur, below ->
@@ -1512,12 +1713,21 @@ fun EditorStudioScreen() {
                     .fillMaxWidth()
                     .weight(0.58f)
             )
-        } else if (showEffectsTray && selectedClip != null) {
+        } else if (showEffectsTray && selectedClip != null && selectedClip.mediaType != MediaType.AUDIO) {
             EffectsTray(
                 selectedClip = selectedClip,
                 onUpdateChromaKey = { onUpdateClipChromaKey(it) },
                 onUpdateDropShadow = { onUpdateClipDropShadow(it) },
                 onClose = { showEffectsTray = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.58f)
+            )
+        } else if (showAudioTray && selectedClip != null) {
+            AudioTray(
+                selectedClip = selectedClip,
+                onUpdateAudio = { vol, muted -> onUpdateClipAudio(vol, muted) },
+                onClose = { showAudioTray = false },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.58f)
@@ -1538,23 +1748,46 @@ fun EditorStudioScreen() {
                 },
                 selectedClipId = selectedClipId,
                 selectedTrackId = selectedTrackId,
+                selectedAudioTrackId = selectedAudioTrackId,
                 onSelectClip = { clipId ->
                     selectedClipId = clipId
                     val clip = project.clips.find { it.id == clipId }
                     if (clip != null) {
                         isCameraMode = false
                         showCameraTray = false
-                        selectedTrackId = clip.trackId
+                        if (clip.mediaType == MediaType.AUDIO) {
+                            selectedAudioTrackId = clip.trackId
+                        } else {
+                            selectedTrackId = clip.trackId
+                        }
                         AppLogger.log("SELECTION", "Selected clip: '${clip.title}' on ${clip.trackId}")
                     } else {
-                        showTransformTray = false
-                        showTransitionTray = false
-                        showEffectsTray = false
+                        closeAllTrays()
                     }
                 },
                 onSelectTrack = { trackId ->
                     selectedTrackId = trackId
                     AppLogger.log("SELECTION", "Active target layer set to: $trackId")
+                },
+                onSelectAudioTrack = { audioTrackId ->
+                    selectedAudioTrackId = audioTrackId
+                    AppLogger.log("AUDIO", "Active audio lane set to: $audioTrackId")
+                },
+                onToggleTrackMute = { audioTrack ->
+                    pushUndoSnapshot()
+                    val updated = project.audioTracks.map {
+                        if (it.id == audioTrack.id) it.copy(isMuted = !it.isMuted) else it
+                    }.toMutableList()
+                    project = project.copy(audioTracks = updated)
+                },
+                onAddAudioTrack = {
+                    pushUndoSnapshot()
+                    val nextNum = project.audioTracks.size + 1
+                    val newId = "audio_${UUID.randomUUID().toString().take(6)}"
+                    val updated = (project.audioTracks + Track(id = newId, name = "Audio $nextNum", zIndex = project.audioTracks.size)).toMutableList()
+                    project = project.copy(audioTracks = updated)
+                    selectedAudioTrackId = newId
+                    AppLogger.log("AUDIO", "Added Audio $nextNum lane")
                 },
                 onDeleteTrack = { track ->
                     deleteTrack(track)
@@ -1571,8 +1804,7 @@ fun EditorStudioScreen() {
                 onOpenTransition = { clipId ->
                     isCameraMode = false
                     showCameraTray = false
-                    showTransformTray = false
-                    showEffectsTray = false
+                    closeAllTrays()
                     selectedClipId = clipId
                     project.clips.find { it.id == clipId }?.let { c ->
                         selectedTrackId = c.trackId
@@ -1589,23 +1821,22 @@ fun EditorStudioScreen() {
         // 4. Action Bar Docked at the Bottom Edge
         StudioActionBar(
             hasSelection = selectedClipId != null,
+            selectedMediaType = selectedClip?.mediaType,
+            canExtractAudio = canExtractAudio,
             canSplit = canSplit,
             isCameraMode = isCameraMode,
             isCameraTrayOpen = showCameraTray,
             onDeselect = {
                 selectedClipId = null
-                showTransformTray = false
-                showTransitionTray = false
-                showEffectsTray = false
+                closeAllTrays()
             },
             onPickVideo = { videoPickerLauncher.launch("video/*") },
             onPickImage = { imagePickerLauncher.launch("image/*") },
             onAddText = { addTextClip() },
+            onPickAudio = { audioPickerLauncher.launch("audio/*") },
             onEnterCamera = {
                 selectedClipId = null
-                showTransformTray = false
-                showTransitionTray = false
-                showEffectsTray = false
+                closeAllTrays()
                 isCameraMode = true
                 showCameraTray = true
                 AppLogger.log("CAMERA", "Entered 2D Virtual Camera mode")
@@ -1626,26 +1857,32 @@ fun EditorStudioScreen() {
             },
             onSplit = { splitSelectedClip() },
             onTransform = {
-                showTransitionTray = false
-                showEffectsTray = false
-                showTransformTray = !showTransformTray
+                val next = !showTransformTray
+                closeAllTrays()
+                showTransformTray = next
             },
             onTransition = {
-                showTransformTray = false
-                showEffectsTray = false
-                showTransitionTray = !showTransitionTray
+                val next = !showTransitionTray
+                closeAllTrays()
+                showTransitionTray = next
             },
             onEffects = {
-                showTransformTray = false
-                showTransitionTray = false
-                showEffectsTray = !showEffectsTray
+                val next = !showEffectsTray
+                closeAllTrays()
+                showEffectsTray = next
             },
+            onAudioSettings = {
+                val next = !showAudioTray
+                closeAllTrays()
+                showAudioTray = next
+            },
+            onExtractAudio = { extractAudioFromSelectedVideo() },
             onReplace = {
                 val selected = project.clips.find { it.id == selectedClipId }
-                if (selected?.mediaType == MediaType.VIDEO) {
-                    replacePickerLauncher.launch("video/*")
-                } else {
-                    replacePickerLauncher.launch("image/*")
+                when (selected?.mediaType) {
+                    MediaType.VIDEO -> replacePickerLauncher.launch("video/*")
+                    MediaType.AUDIO -> replacePickerLauncher.launch("audio/*")
+                    else -> replacePickerLauncher.launch("image/*")
                 }
             },
             onMoveUp = { moveSelectedClipUp() },
