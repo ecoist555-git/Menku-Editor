@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
 
         AppLogger.init(applicationContext)
         AppLogger.log("APP", "Menku Studio launched on Redmi 15C")
+        TransitionRegistry.loadFromAssets(applicationContext)
 
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
