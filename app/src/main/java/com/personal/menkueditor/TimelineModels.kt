@@ -146,6 +146,11 @@ data class Clip(
     var sourceStartMs: Long = 0L,
     var sourceDurationMs: Long = Long.MAX_VALUE,
 
+    // Audio Properties & Pre-Cached Waveform Peaks
+    var volume: Float = 1.0f,
+    var isMuted: Boolean = false,
+    var waveformPeaks: List<Float> = emptyList(),
+
     // Base Transform & Keyframe Animation Track
     var transform: ClipTransform = ClipTransform(),
     var keyframes: MutableList<TransformKeyframe> = mutableListOf(),
@@ -187,5 +192,6 @@ data class Project(
     var camera: VirtualCamera = VirtualCamera(),
     var cameraKeyframes: MutableList<TransformKeyframe> = mutableListOf(),
     var tracks: MutableList<Track> = mutableListOf(),
+    var audioTracks: MutableList<Track> = mutableListOf(),
     var clips: MutableList<Clip> = mutableListOf()
 )
